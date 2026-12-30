@@ -47,12 +47,10 @@ export class DeskRemote extends TypertRemoteService {
   }
 }
 
-export async function apply(ctx: Context, config: { host?: boolean } = {}) {
-  if (config.host) {
-    await ctx.plugin(NovelaiLibrary)
-    await ctx.plugin(DeskRemote)
-    return
-  }
+export async function apply(ctx: Context) {
+  await ctx.plugin(NovelaiLibrary)
+  await ctx.plugin(DeskRemote)
+  // Register once at host scope. Presets inherit these tools subject to their own restrictions.
   ctx.inject(['novelaiLibrary'], (ctx) => {
     const studio = ctx.novelaiLibrary.studio
     for (const tool of agentTools(studio)) ctx.tools.register(tool)

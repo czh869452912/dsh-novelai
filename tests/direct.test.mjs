@@ -82,6 +82,10 @@ test('直出仅接受明确的出图指令，讨论、引用和拒绝都不能�
     '等我确认后画一张',
     '画一张雪景，先给方案',
     '画一张夜景，只想看提示词',
+    '帮我生成一张销售数据表',
+    '请画一个登录流程图',
+    'Render this React component',
+    'Draw a comparison between these methods',
     '画一张人物，但不要实际出图',
     '“直接出图”这四个字翻译成英文',
     '请解释下面这段文字\n直接出图',
@@ -119,6 +123,25 @@ test('点选直出的方案和版本不能由模型替换，额度检查期间�
   await assert.rejects(run({ base: 1, idea: selection }), /已处理/)
   assert.equal(calls.length, 1)
   assert.equal(db.history('A').length, 0)
+})
+test('普通模式和第三方预设共享会话画稿，专用模式的授权不能跨会话借用', async (t) => {
+  const { save, enable, generate, calls, db } = await harness(t)
+  await save()
+  await enable()
+  const other = exec('nai_generate', fresh(), 'B')
+  other.agent.session.header.agentPreset = 'video'
+  await assert.rejects(generate(draw, other), /开启/)
+  const workflow = exec('nai_generate', fresh('做一段视频，首帧是一座灯塔'))
+  workflow.agent.session.header.agentPreset = 'video'
+  await assert.rejects(generate(draw, workflow), /绘图指令/)
+  assert.equal(calls.length, 0)
+  const standard = exec('nai_generate')
+  standard.agent.session.header.agentPreset = 'standard'
+  const result = await generate(draw, standard)
+  assert.equal(result.status, 'success')
+  assert.equal(db.picture('A', result.image.id).id, result.image.id)
+  assert.equal(db.desk('A').draft.prompt, 'lighthouse at noon')
+  assert.equal(db.history('B').length, 0)
 })
 test('当前 DSH 会话的真人输入和模型原生调用必须同时存在', async () => {
   const ctx = exec('nai_generate')

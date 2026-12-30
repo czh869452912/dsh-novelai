@@ -1,6 +1,11 @@
 import type { AiReference, Group, Picture, Recipe, Rpc, StudioState } from '../core/recipe.js'
 import { diff } from '../core/recipe.js'
-export type Host = { rpc: Rpc; ask?: (ref: AiReference) => 'sent' | 'quoted'; demo?: boolean }
+export type Host = {
+  rpc: Rpc
+  ask?: (ref: AiReference) => 'sent' | 'quoted'
+  attach?: (picture: Picture) => Promise<void>
+  demo?: boolean
+}
 type Snapshot = {
   data?: StudioState
   dirty: boolean
@@ -14,6 +19,12 @@ export const explain = (error: unknown) => (error instanceof Error ? error.messa
 // Both the conversation view and side pane can display the same session.
 // Serialize writes here, keeping any keystrokes entered after a save started.
 export class Session {
+  private ready = new Set<() => void>()
+  onReady(listener: () => void) {
+    if (this.state.data) listener()
+    else this.ready.add(listener)
+    return () => this.ready.delete(listener)
+  }
   private listeners = new Set<() => void>()
   private state: Snapshot = { dirty: false, error: '', busy: false }
   private saveTimer?: ReturnType<typeof setTimeout>
@@ -59,6 +70,10 @@ export class Session {
   }
   private set(patch: Partial<Snapshot>) {
     this.state = { ...this.state, ...patch }
+    if (this.state.data && this.ready.size) {
+      for (const fn of this.ready) fn()
+      this.ready.clear()
+    }
     for (const fn of this.listeners) fn()
   }
   showIdea(id: string) {

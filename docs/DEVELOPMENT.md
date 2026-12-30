@@ -48,9 +48,11 @@
 先执行 `npm run setup:dsh` 和 `npm run release`。然后在 PowerShell 里让集成测试直接安装压缩包。
 
 ```powershell
-$env:NAI_TEST_PACKAGE = (Resolve-Path .\release\dsh-novelai-0.2.0.tgz).Path
+$env:NAI_TEST_PACKAGE = (Resolve-Path .\release\dsh-novelai-0.3.0-beta.1.tgz).Path
 npm run test:dsh
 npm run test:chat
+npm run test:general
+npm run test:workflow
 Remove-Item Env:NAI_TEST_PACKAGE
 ```
 
@@ -60,7 +62,7 @@ Remove-Item Env:NAI_TEST_PACKAGE
 
 ## 目前的边界
 
-- 仅提供 Web 交互界面。普通会话可手动操作，四个 AI 工具由 NovelAI 画台预设注册。独立预览没有真实 DSH 工具链。
+- 仅提供 Web 交互界面。宿主统一注册工具和创作指导，普通会话与专用模式使用同一实现，详见[工作流接入](DSH-INTEGRATION.md)。独立预览没有真实 DSH 工具链。
 - 已通过真实账户验证订阅及一次 V5 Full High 文生图，另做了匿名标签联网验证。自动化测试仅用本地模拟响应，不会用环境令牌发出图片请求。图生图、参考图、局部重绘和超分尚未用真实账户出图。
 - 原图上传限制为 25 MB，转为 PNG 后不超过 16 MB。普通生成和超分输出的单图上限分别为 12 MB 和 20 MB。请求最大 36 MB，回执最大 64 MB。界面显示的 MB 按 1,048,576 字节计。
 - 插件存储在当前主机，不同步到云端。跨会话引用图片需要先手动保存和导入。画库与生成历史会随使用增长，请定期备份并留意磁盘空间。

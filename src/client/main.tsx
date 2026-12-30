@@ -7,6 +7,7 @@ import {
   Download,
   LoaderCircle,
   MessageSquarePlus,
+  Paperclip,
   Sparkles
 } from 'lucide-react'
 import { remote } from '../dsh/contract.js'
@@ -33,11 +34,19 @@ type Composer = {
     display: { label: string; title: string; detail: string; body: string }
   ) => boolean
   setDraft: (text: string) => void
+  addAttachments?: (ids: readonly string[]) => boolean
   submit: (mode?: undefined, source?: 'click') => void
   focus: () => void
 }
-type Scope = { get: (key: 'conversation') => { input: { for: (scope: Scope) => Composer } } | undefined }
+type DraftAttachment = { id: string; kind: string }
+type Conversation = {
+  input: { for: (scope: Scope) => Composer }
+  createDrafts?: (sid: string, files: File[], uploadImages: boolean) => readonly DraftAttachment[]
+  releaseDraftAttachments?: (drafts: readonly DraftAttachment[]) => void
+}
+type Scope = { get: (key: 'conversation') => Conversation | undefined }
 type HostContext = {
+  conversation: Conversation
   uiConversation: { events: { register: (definition: object) => void } }
   remote: {
     $mount: (info: typeof remote) => Promise<Dispose>
@@ -91,7 +100,8 @@ function receipt(block: SlotProps['block']): Receipt | undefined {
     return undefined
   }
 }
-type Card = { id: string; title: string; reason: string; seq: number; image?: Picture }
+type Card = { id: string; title: string; reason: string; seq: number; image?: Picture; desk?: boolean }
+const toolNames = ['nai_read', 'nai_propose', 'nai_generate', 'nai_look']
 type Event = {
   type: string
   seq: number
@@ -111,8 +121,7 @@ const cardEvents = {
     const id = String(event.data.turn)
     if (event.type === 'turn/start') return { id, role: 'start' }
     if (
-      (event.type === 'tool/call' &&
-        (event.data.name === 'nai_propose' || event.data.name === 'nai_generate')) ||
+      (event.type === 'tool/call' && toolNames.includes(event.data.name ?? '')) ||
       event.type === 'tool/result'
     )
       return { id, role: 'update' }
@@ -122,7 +131,16 @@ const cardEvents = {
     return { turn: event.data.turn, calls: [], cards: [] }
   },
   update({ state }: { state: Turn }, { event }: { event: Event }) {
-    if (event.type === 'tool/call') return { ...state, calls: [...state.calls, String(event.data.callId)] }
+    if (event.type === 'tool/call') {
+      const hasResultCard = event.data.name === 'nai_propose' || event.data.name === 'nai_generate'
+      return {
+        ...state,
+        calls: hasResultCard ? [...state.calls, String(event.data.callId)] : state.calls,
+        cards: state.cards.length
+          ? state.cards
+          : [{ id: 'desk', title: '查看画台', reason: 'NovelAI', seq: event.seq, desk: true }]
+      }
+    }
     const block = event.data.message
     if (!block || block.isError || !state.calls.includes(String(block.source?.callId))) return state
     const result = receipt(block)
@@ -140,14 +158,14 @@ const cardEvents = {
           'Seed ' + result.seed
         ].join(' · ')
       }
-      return { ...state, cards: [...state.cards, card] }
+      return { ...state, cards: [...state.cards.filter((c) => !c.desk), card] }
     }
     const ideas = result?.ideas
     if (!ideas?.length) return state
     const fresh = ideas
       .filter((i) => !state.cards.some((c) => c.id === i.id))
       .map((i) => ({ id: i.id, title: i.title, reason: i.reason, seq: event.seq }))
-    return fresh.length ? { ...state, cards: [...state.cards, ...fresh] } : state
+    return fresh.length ? { ...state, cards: [...state.cards.filter((c) => !c.desk), ...fresh] } : state
   },
   buildLocationData({ state }: { state?: Turn }, scope: string, previous?: { value: Card[] }) {
     if (scope !== 'turn' || !state?.cards.length) return null
@@ -159,7 +177,7 @@ const cardEvents = {
 export function composerReference(ctx: HostContext, sid: string, ref: AiReference) {
   const scope = ctx.sessions.scope(sid)
   const input = scope?.get('conversation')?.input.for(scope)
-  if (!input) throw Error('对话尚未就绪，请先打开 NovelAI 画台会话')
+  if (!input) throw Error('对话尚未就绪，请先打开当前会话')
   const current = input.state.getSnapshot()
   if (current.phase !== 'plain') throw Error('当前输入框正在处理消息，请稍后重试')
   // Never send a pre-existing draft, attachment, or unrelated user selection.
@@ -182,11 +200,36 @@ export function composerReference(ctx: HostContext, sid: string, ref: AiReferenc
   input.focus()
   return 'quoted' as const
 }
+
+// DSH Web's draft factory is version-dependent. Stage a browser-only image,
+// without starting an upload, replacing the draft, or submitting the composer.
+async function attachPicture(ctx: HostContext, sid: string, rpc: Rpc, picture: Picture) {
+  const encoded = await rpc<string>({ op: 'attachment', id: picture.id })
+  const scope = ctx.sessions.scope(sid)
+  const conversation = scope?.get('conversation')
+  const input = scope && conversation?.input.for(scope)
+  if (!conversation?.createDrafts || !conversation.releaseDraftAttachments || !input?.addAttachments)
+    throw Error('当前宿主不支持添加图片，请下载后手动添加')
+  if (input.state.getSnapshot().phase !== 'plain') throw Error('请在输入框空闲时添加图片')
+  const binary = atob(encoded)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i)
+  const file = new File([bytes], 'novelai-' + picture.id.slice(0, 8) + '.png', { type: 'image/png' })
+  const drafts = conversation.createDrafts(sid, [file], false)
+  try {
+    if (drafts.length !== 1 || drafts[0].kind !== 'image' || !input.addAttachments([drafts[0].id]))
+      throw Error('无法添加图片，请检查当前对话输入框')
+  } catch (error) {
+    conversation.releaseDraftAttachments(drafts)
+    throw error
+  }
+  if (ctx.sidebarRight.isFullscreen()) ctx.sidebarRight.exitFullscreen()
+  input.focus()
+}
 export async function apply(context: HostContext) {
   const unmount = await context.remote.$mount(remote)
   context.inject(['remote.novelaiDesk'], (ctx) => {
     const sessions = new Map<string, Session>()
-    const presets = new Map<string, string | undefined>()
     ctx.effect(() => {
       const tag = document.createElement('style')
       tag.textContent = css
@@ -194,7 +237,6 @@ export async function apply(context: HostContext) {
       return () => {
         tag.remove()
         sessions.clear()
-        presets.clear()
       }
     }, 'NovelAI styles')
     const get = (sid: string) => {
@@ -209,21 +251,16 @@ export async function apply(context: HostContext) {
       }
       const value = new Session({
         rpc,
-        ask: (ref) => {
-          if (presets.get(sid) !== 'novelai') throw Error('请在 DSH 的「NovelAI 画台」预设会话里使用 AI 构图')
-          return composerReference(ctx, sid, ref)
-        }
+        attach:
+          ctx.conversation.createDrafts && ctx.conversation.releaseDraftAttachments
+            ? (picture) => attachPicture(ctx, sid, rpc, picture)
+            : undefined,
+        ask: (ref) => composerReference(ctx, sid, ref)
       })
       sessions.set(sid, value)
       return value
     }
-    function usePreset({ sessionId, useSessions }: SlotProps) {
-      const preset = useSessions?.((state) => state.byId[sessionId]?.projectionValues?.agentPreset)
-      if (preset !== undefined) presets.set(sessionId, preset)
-      return preset
-    }
     function Surface(props: SlotProps) {
-      usePreset(props)
       return <App key={props.sessionId} session={get(props.sessionId)} />
     }
     function EntryButton({ sid }: { sid: string }) {
@@ -264,10 +301,47 @@ export async function apply(context: HostContext) {
         </div>
       )
     }
-    function Entry(props: SlotProps) {
-      const preset = usePreset(props)
-      if (preset !== 'novelai') return null
-      return <EntryButton key={props.sessionId} sid={props.sessionId} />
+    // A dormant conversation needs neither a draft nor a polling loop.
+    function QuickEntry({ sid }: { sid: string }) {
+      const session = get(sid)
+      const [active, setActive] = useState(!!session.snapshot().data)
+      useEffect(() => {
+        if (active) return
+        let disposed = false
+        const unsubscribe = session.onReady(() => setActive(true))
+        void session.host
+          .rpc<boolean>({ op: 'hasDesk' })
+          .then((found) => {
+            if (!disposed && found) setActive(true)
+          })
+          .catch(() => {})
+        return () => {
+          disposed = true
+          unsubscribe()
+        }
+      }, [active, session])
+      if (active) return <EntryButton sid={sid} />
+      return (
+        <button
+          type="button"
+          className="ni-host-entry"
+          title="打开画台，设置本会话的 Opus 直出"
+          onClick={() => {
+            setActive(true)
+            ctx.sidebarRight.openTab('novelai')
+          }}
+        >
+          <Logo /> NovelAI
+        </button>
+      )
+    }
+    function Entry({ sessionId, useSessions }: SlotProps) {
+      const preset = useSessions?.((state) => state.byId[sessionId]?.projectionValues?.agentPreset)
+      return preset === 'novelai' ? (
+        <EntryButton key={sessionId} sid={sessionId} />
+      ) : (
+        <QuickEntry key={sessionId} sid={sessionId} />
+      )
     }
     function Call({ sessionId, phase, block, inspect, tool }: SlotProps & { tool: string }) {
       const done = phase === 'result',
@@ -318,6 +392,14 @@ export async function apply(context: HostContext) {
                         ? '已读取'
                         : 'v' + (result?.base ?? '–')}
             </span>
+            <button
+              onClick={() => {
+                if (generate && result?.image) get(sessionId).showImage(result.image)
+                ctx.sidebarRight.openTab('novelai')
+              }}
+            >
+              查看画台
+            </button>
             {inspect && <button onClick={inspect}>详情</button>}
           </div>
           {propose &&
@@ -434,6 +516,15 @@ export async function apply(context: HostContext) {
               >
                 <MessageSquarePlus /> 继续改
               </button>
+              {session.host.attach && (
+                <button
+                  disabled={working}
+                  title="将去除元数据的图片放入输入框，发送后模型可见"
+                  onClick={() => act(() => session.host.attach!(picture))}
+                >
+                  <Paperclip /> 加为附件
+                </button>
+              )}
               <button
                 disabled={working}
                 onClick={() =>
@@ -459,7 +550,7 @@ export async function apply(context: HostContext) {
               <button
                 key={card.id}
                 onClick={() => {
-                  get(sessionId).showIdea(card.id)
+                  if (!card.desk) get(sessionId).showIdea(card.id)
                   ctx.sidebarRight.openTab('novelai')
                 }}
               >
@@ -481,7 +572,7 @@ export async function apply(context: HostContext) {
     slot('conversation.view', { id: 'novelai', order: 21, label: () => '画台' }, Surface)
     slot('conversation.hero.options', { id, order: 16 }, Entry)
     slot('conversation.composer.dock', { id, order: 16 }, Entry)
-    for (const tool of ['nai_read', 'nai_propose', 'nai_generate', 'nai_look'])
+    for (const tool of toolNames)
       slot('tool.call.toolview', { key: tool }, (props) => <Call {...props} tool={tool} />)
   })
   return unmount

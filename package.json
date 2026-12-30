@@ -1,7 +1,7 @@
 {
   "name": "dsh-novelai",
-  "version": "0.2.0",
-  "description": "NovelAI 画台 · 在 DeepSeek Harness 里用对话直接出图、延续成图和审阅方案",
+  "version": "0.3.0-beta.1",
+  "description": "在 DeepSeek Harness 各会话中使用 NovelAI 构图、生成和续画，支持独立画台模式",
   "type": "module",
   "private": true,
   "repository": {
@@ -64,6 +64,8 @@
     "test:ui": "node scripts/check-ui.mjs",
     "test:dsh": "node scripts/check-dsh.mjs",
     "test:chat": "node scripts/check-dsh.mjs --chat-only",
+    "test:general": "node scripts/check-dsh.mjs --standard --chat-only",
+    "test:workflow": "node scripts/check-dsh.mjs --workflow --chat-only",
     "verify": "npm run build && npm test && npm run test:ui",
     "release": "npm run build && node scripts/release.mjs"
   },

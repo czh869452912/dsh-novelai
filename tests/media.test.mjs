@@ -70,6 +70,21 @@ test('PNG 参数从 iTXt、tEXt、zTXt 恢复，图片路径或密钥字段不�
   await assert.rejects(pngText(Buffer.from('invalid')))
   assert.throws(() => readMetadata({}))
 })
+test('添加附件按会话读取完整像素，移除 PNG 文字块且保留画库原图', async (t) => {
+  const original = metadataImage()
+  const { call, save, submit, db, calls } = await setup(t, async () =>
+    Response.json({ images: [{ index: 0, seed: 7, image: original.toString('base64') }] })
+  )
+  await save()
+  const { images } = await submit()
+  const command = { op: 'attachment', id: images[0].id }
+  const exported = Buffer.from(await call(command), 'base64')
+  assert.deepEqual(await pngText(exported), {})
+  assert.deepEqual(readPng(exported).data, readPng(original).data)
+  assert.equal((await pngText(db.bytes('A', command.id))).Software, 'NovelAI')
+  await assert.rejects(call(command, 'B'), /无法读取/)
+  assert.equal(calls.length, 1)
+})
 test('视觉分享限定单会话、单图、单次，无照片元数据，纯文本模型在取图前拒绝', async (t) => {
   const { call, studio, db } = await setup(t)
   const raw = withText(png(1536, 768), 'tEXt', Buffer.from('Description\0local-only'))

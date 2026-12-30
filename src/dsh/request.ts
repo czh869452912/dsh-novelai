@@ -9,7 +9,10 @@ const command =
 const variant = /^按(?:这个|这份|当前|上次|第[一二三123][个份]?)(?:方案|画稿|草稿)?(?:直接)?出图/u
 const ending = /[，。,！!]\s*(?:请|帮我)?(?:直接出图|再(?:画|来)一张)[。！!]*$/u
 const english =
-  /^(?:please\s+)?(?:draw|paint|illustrate|render|generate (?:an? |one )?(?:image|picture|illustration))\b/iu
+  /^(?:please\s+)?(?:draw|paint|illustrate|(?:render|generate) (?:an? |one )?(?:image|picture|illustration))\b/iu
+// General conversations also contain spreadsheet, diagram and programming requests.
+const otherTask =
+  /^(?:(?:生成|来|出|画|绘制)\s*(?:[一1]?张|一?个)\s*[^，。！？\n]{0,18}(?:表格|工作表|数据表|统计表|报表|清单|流程图|时序图|架构图|思维导图|幻灯片|电子表格|excel|mermaid|ppt)|(?:please\s+)?(?:draw|illustrate)\s+(?:(?:an?|the)\s+)?(?:conclusions?|comparisons?|parallels?|tables?|flowcharts?|diagrams?|graphs?|charts?|examples?)\b)/iu
 const hold =
   /(?:不要|别|不用|不必|禁止|不|无需|停止|取消|等我|稍后|暂缓|避免)[^，。\n]{0,8}(?:画图|画了|画(?=$|[\s，,。！!])|生成|出图|生图|直出|提交|调用|执行)|(?:等|需|待|先|让我|人工)[^，。\n]{0,6}(?:同意|批准|确认|审阅|审核)/u
 const discuss =
@@ -22,6 +25,7 @@ export function isDrawingCommand(text: string) {
   if (panel.test(value)) return true
   if (hold.test(value) || discuss.test(value)) return false
   const start = value.replace(prefix, '')
+  if (otherTask.test(start)) return false
   return command.test(start) || variant.test(start) || english.test(value) || ending.test(value)
 }
 
@@ -45,8 +49,7 @@ export async function liveDrawingRequest(exec: ToolRunContext): Promise<DrawRequ
   const events = await session.readEvents(from)
   const start = events.findLastIndex((e) => e.type === 'turn/start' || e.type === 'turn/end')
   if (start < 0 || events[start].type !== 'turn/start') return
-  // The preset plugin scopes the tools. Session.header.agentPreset describes
-  // creation only and can still say "standard" after a live preset change.
+  // Authorization follows the live user turn and session, independent of preset.
   const turn = events.slice(start + 1)
   if (!turn.some((e) => e.type === 'tool/call' && e.data.name === exec.name && e.data.callId === exec.callId))
     return

@@ -18,12 +18,14 @@ import {
 } from '../core/recipe.js'
 import { buildRequest, captions, freezeDraft, upscaleRequest } from '../core/protocol.js'
 import { Library, uuid, sessionId, type DrawRequest } from './library.js'
-import { MB, decode64, normalizeImage, readPng, thumbnail } from './pixels.js'
+import { MB, decode64, encode, normalizeImage, readPng, thumbnail } from './pixels.js'
 import { NovelAI, ProviderError, tokenSchema, decodeResponse } from './transport.js'
 
 const rev = z.int().min(0)
 const offset = rev.max(1000000).default(0)
 const command = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('hasDesk') }),
+  z.strictObject({ op: z.literal('attachment'), id }),
   z.strictObject({ op: z.literal('state'), known: rev.optional() }),
   z.strictObject({
     op: z.literal('save'),
@@ -353,6 +355,7 @@ export class Studio {
   async dispatch(session: string, input: unknown): Promise<unknown> {
     const sid = sessionId.parse(session)
     const cmd = command.parse(input)
+    if (cmd.op === 'hasDesk') return this.db.stamp(sid) >= 0
     if (this.db.stamp(sid) < 0) this.db.ensure(sid)
     this.db.timeout()
     switch (cmd.op) {
@@ -388,6 +391,12 @@ export class Studio {
         return this.db.gallery(sid, cmd.offset, cmd.filter, cmd.search)
       case 'picture':
         return this.db.picture(sid, cmd.id)
+      case 'attachment': {
+        // Re-encode only the pixels. Original files can carry prompts, seeds and other metadata.
+        const bytes = encode(readPng(this.db.bytes(sid, cmd.id)))
+        if (bytes.length > 16 * MB) throw Error('图片过大，请下载后缩小再添加')
+        return bytes.toString('base64')
+      }
       case 'shareForVision': {
         if (this.db.picture(sid, cmd.id).kind === 'mask') throw Error('请从画库选择一张图片')
         const grant = uuid()

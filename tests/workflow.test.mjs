@@ -10,6 +10,21 @@ import { Studio } from '../dist/server/service.js'
 
 const choice = (changes = { prompt: 'blue' }) => ({ title: '蓝调', reason: '加强蓝色与金色的对比', changes })
 const execution = { agent: { session: { id: 'A' } }, signal: new AbortController().signal }
+test('普通会话只查询画台不会建稿，不跨会话读取或提交', async (t) => {
+  const { db, studio, call, calls, save } = await setup(t)
+  await save({ prompt: 'private prompt in A' })
+  const [read] = agentTools(studio)
+  const ctx = { ...execution, agent: { session: { id: 'B', header: { agentPreset: 'video' } } } }
+  assert.equal(await call({ op: 'hasDesk' }, 'B'), false)
+  assert.equal(db.stamp('B'), -1)
+  const initial = JSON.parse(await read.execute({}, ctx))
+  assert.equal(await call({ op: 'hasDesk' }, 'B'), true)
+  assert.equal(initial.direct.allowed, false)
+  assert.equal(initial.draft.prompt, '')
+  assert.equal(initial.base, 0)
+  await assert.rejects(read.execute({ session: 'A' }, ctx))
+  assert.equal(calls.length, 0)
+})
 test('DSH 会话工具支持直出，提案仍保留分项审阅与锁定', async (t) => {
   const { db, studio, call, save, calls } = await setup(t)
   await save({}, 0, ['seed'])

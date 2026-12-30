@@ -12,6 +12,10 @@ mkdirSync('.lab', { recursive: true })
 const root = resolve('.lab')
 const home = mkdtempSync(join(root, 'web-test-'))
 const chatOnly = process.env.NAI_TEST_CHAT === '1' || process.argv.includes('--chat-only')
+const standard = process.argv.includes('--standard')
+const workflow = process.argv.includes('--workflow')
+const general = standard || workflow
+const presetName = workflow ? '视频分镜测试' : standard ? '标准模式' : 'NovelAI 画台'
 const env = {
   ...environment(home),
   DSH_WORLD_DB: join(home, 'world-qa.db'),
@@ -22,7 +26,7 @@ const env = {
 const plugin = process.env.NAI_TEST_PACKAGE ? resolve(process.env.NAI_TEST_PACKAGE) : pluginLink
 const world = process.env.NAI_TEST_WORLD
 const manual = process.env.NAI_TEST_MANUAL === '1'
-const label = process.env.NAI_TEST_LABEL || 'native'
+const label = process.env.NAI_TEST_LABEL || (workflow ? 'workflow' : standard ? 'standard' : 'native')
 const clean = (text) => text.replace(/token=[^\s"']+/gi, 'token=…').replaceAll(home, '[profile]')
 let browser,
   host,
@@ -51,7 +55,43 @@ const model = createServer(async (req, res) => {
   const planAt = messages.findLastIndex(
     (m) => m.role === 'user' && /份构图方案/.test(JSON.stringify(m.content))
   )
-  if (chatOnly && planAt > directAt && names.includes('nai_propose')) {
+  // Standard mode appends context reminders as user blocks and makes a separate title request.
+  const user = messages.findLastIndex(
+    (m) => m.role === 'user' && !JSON.stringify(m.content).includes('<system-reminder>')
+  )
+  if (
+    general &&
+    names.length &&
+    JSON.stringify(messages[user]?.content ?? '').includes('保留我正在写的内容')
+  ) {
+    if (!JSON.stringify(messages[user].content).includes('data:image/'))
+      errors.push('用户发送后未收到成图附件')
+    delta.content = '已收到首帧附件。'
+  } else if (
+    general &&
+    names.length &&
+    JSON.stringify(messages[user]?.content ?? '').includes('只查看当前画稿')
+  ) {
+    const used = messages.slice(user).filter((m) => m.role === 'tool')
+    if (used.length === 0) {
+      for (const tool of ['nai_read', 'nai_generate', 'nai_propose', 'nai_look']) {
+        if (names.filter((n) => n === tool).length !== 1) errors.push('工具缺失或重复 ' + tool)
+      }
+      if (workflow && !JSON.stringify(messages).includes('视频分镜助手')) errors.push('工作流人格丢失')
+      if (JSON.stringify(messages).includes('你是作者的插画搭档')) errors.push('专用预设人格泄漏')
+      const fn = { name: 'nai_read', arguments: '{}' }
+      delta = {
+        role: 'assistant',
+        tool_calls: [{ index: 0, id: 'call_' + crypto.randomUUID(), type: 'function', function: fn }]
+      }
+      reason = 'tool_calls'
+    } else {
+      const result = String(used[0].content)
+      if (!result.includes('"draft":') || !result.includes('"allowed":false'))
+        errors.push('未取得画稿或意外允许出图')
+      delta.content = '已读取画台，未提交生成。'
+    }
+  } else if (chatOnly && planAt > directAt && names.includes('nai_propose')) {
     const used = messages.slice(planAt).filter((m) => m.role === 'tool')
     if (used.length < 2) {
       const base = Number(String(used[0]?.content || '').match(/"base":\s*(\d+)/)?.[1] ?? 0)
@@ -238,6 +278,20 @@ try {
       join(home, 'profiles/web/cordis.patch.yml'),
       [
         '- insert:',
+        ...(workflow
+          ? [
+              '    - id: preset-test-video',
+              "      name: '@deepseek-ai/dsh-agent-preset'",
+              '      config:',
+              '        id: test-video',
+              '        name: 视频分镜测试',
+              '        plugins:',
+              '          - id: test-video-persona',
+              "            name: '@deepseek-ai/dsh-persona'",
+              '            config:',
+              '              prefix: 你是视频分镜助手。'
+            ]
+          : []),
         '    - id: nai-test-model',
         "      name: '@deepseek-ai/dsh-llm-pi-ai/provider'",
         '      config:',
@@ -297,18 +351,20 @@ try {
     .first()
     .click({ timeout: 1100 })
     .catch(() => {})
-  await click('标准模式')
+  if (!standard) await click('标准模式')
   if (world) {
     await page.getByText('世界创作', { exact: true }).first().waitFor()
     await page.getByText('NovelAI 画台', { exact: true }).first().waitFor()
     await page.screenshot({ path: '.lab/' + label + '-presets.png' })
     console.log('DSH · both world and novelai presets available')
   }
-  try {
-    await click('NovelAI 画台', 3500)
-  } catch {
-    await click('标准模式')
-    await click('NovelAI 画台')
+  if (!standard) {
+    try {
+      await click(presetName, 3500)
+    } catch {
+      await click('标准模式')
+      await click(presetName)
+    }
   }
   if (!manual) {
     await click('请选择模型')
@@ -342,6 +398,24 @@ try {
     return tail
   }
   if (chatOnly) {
+    if (general) {
+      await page.getByText(presetName, { exact: true }).first().waitFor()
+      await page.getByRole('button', { name: 'NovelAI', exact: true }).first().waitFor()
+      await composer.click()
+      await page.keyboard.insertText('用 NovelAI 只查看当前画稿，不要出图')
+      await page.keyboard.press('Enter')
+      await page.getByText('已读取画台，未提交生成。', { exact: true }).first().waitFor({ timeout: 20000 })
+      assert.deepEqual(errors, [])
+      assert.equal(existsSync(join(home, 'submitted.txt')), false)
+      await page
+        .locator('.ni-tail')
+        .getByRole('button', { name: /查看画台/ })
+        .last()
+        .click()
+      await page.locator('.nai .ni-desk').first().waitFor()
+      assert.equal(await toggle.getAttribute('aria-checked'), 'false')
+      console.log(presetName, '· tools · read draft · open desk · direct disabled')
+    }
     await toggle.click()
     await page.locator('.ni-dock:visible [aria-checked="true"]').first().waitFor()
     await page.setViewportSize({ width: 1460, height: 1090 })
@@ -372,13 +446,18 @@ try {
     assert.equal((await downloaded).suggestedFilename(), '观星台的晨光.png')
     await page.reload()
     await page.locator('.ni-tail .ni-drawing').last().getByText('观星台的晨光', { exact: true }).waitFor()
+    await page.locator('.ni-dock:visible [aria-checked="true"]').first().waitFor()
     assert.equal(readFileSync(join(home, 'submitted.txt'), 'utf8'), 'direct\ndirect\n')
     await click('打开画台')
     const desk = page.locator('.nai:visible').last()
-    await desk
-      .getByLabel('创作构想', { exact: true })
-      .fill('“今晚能看到银河吗？”她轻轻地拉开了观星台的木门。')
-    await desk.getByLabel('构图方式', { exact: true }).selectOption('excerpt')
+    const brief = desk.getByLabel('创作构想', { exact: true })
+    const excerpt = '“今晚能看到银河吗？”她轻轻地拉开了观星台的木门。'
+    await brief.fill(excerpt)
+    const direction = desk.getByLabel('构图方式', { exact: true })
+    await direction.selectOption('excerpt')
+    await desk.locator('.ni-version').filter({ hasText: /^v1$/ }).waitFor()
+    assert.equal(await brief.inputValue(), excerpt)
+    assert.equal(await direction.inputValue(), 'excerpt')
     await desk.getByRole('button', { name: '直接画 1 张' }).click()
     await page.getByText('选段配图已保存。', { exact: true }).first().waitFor({ timeout: 15000 })
     await page.locator('.ni-tail .ni-drawing').nth(2).locator('img').waitFor()
@@ -405,6 +484,27 @@ try {
     assert.match(await composer.textContent(), /保留我正在写的内容/)
     assert.doesNotMatch(await composer.textContent(), /再画一张/)
     assert.equal(beforeDraft, requests)
+    if (general) {
+      const attach = page.locator('.ni-tail .ni-drawing').last().getByRole('button', { name: '加为附件' })
+      // Inserting a quote focuses the composer, which can scroll the card below its floating edge.
+      await attach.evaluate((button) => button.scrollIntoView({ block: 'center', behavior: 'instant' }))
+      await attach.click()
+      const preview = page.locator('[data-composer-card] img[alt^="novelai-"]').last()
+      await preview.waitFor()
+      assert.deepEqual(
+        await preview.evaluate(async (img) => {
+          await img.decode()
+          return [img.naturalWidth, img.naturalHeight]
+        }),
+        [832, 1216]
+      )
+      assert.match(await composer.textContent(), /保留我正在写的内容/)
+      assert.equal(beforeDraft, requests, '添加附件不得自动发消息')
+      await composer.press('Enter')
+      await page.getByText('已收到首帧附件。', { exact: true }).first().waitFor({ timeout: 15000 })
+      assert.equal(readFileSync(join(home, 'submitted.txt'), 'utf8'), 'direct\ndirect\ndirect\ndirect\n')
+      console.log(presetName, '· image attachment · manual send · no regeneration')
+    }
     assert.deepEqual(errors, [])
     console.log(
       'DSH Web verified · empty session · draw · follow-up · download · reload · excerpt · chosen idea · draft protection'

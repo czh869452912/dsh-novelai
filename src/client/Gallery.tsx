@@ -10,6 +10,7 @@ import {
   ImagePlus,
   Layers,
   MessageSquarePlus,
+  Paperclip,
   Search,
   Sparkles,
   Star,
@@ -542,6 +543,25 @@ export function ImageDetail({ p, close }: { p: Picture; close: () => void }) {
             <button className="ni-soft" onClick={() => share(true)}>
               <Sparkles />
               AI 看图
+            </button>
+          )}
+          {session.host.attach && (
+            <button
+              disabled={pending}
+              title="将去除元数据的图片放入输入框，发送后模型可见"
+              onClick={() =>
+                run(async () => {
+                  wait(true)
+                  try {
+                    await session.host.attach!(p)
+                    close()
+                  } finally {
+                    wait(false)
+                  }
+                })
+              }
+            >
+              <Paperclip /> 加为附件
             </button>
           )}
           <button
