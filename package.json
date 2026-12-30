@@ -1,6 +1,6 @@
 {
   "name": "dsh-novelai",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "NovelAI 画台 · 在 DeepSeek Harness 里用对话构图、审阅方案和生成插画",
   "type": "module",
   "private": true,

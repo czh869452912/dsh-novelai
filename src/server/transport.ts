@@ -123,7 +123,7 @@ export class ProviderError extends Error {
   constructor(public readonly status: number) {
     const hint: Record<number, string> = {
       400: '参数无效，请核对模型和尺寸',
-      401: '令牌无效或已过期，请重新连接',
+      401: '令牌验证失败。请核对 Account 中完整的 Persistent API Token，保留前缀。修改环境变量后请重启宿主。',
       402: '余额不足，请核对 Anlas',
       403: '当前账号没有该项权限，请核对订阅',
       413: '图片过大，请减少参考图',
@@ -173,9 +173,19 @@ export class NovelAI {
     })
     const value = JSON.parse((await body(response, MB)).toString('utf8'))
     const amount = z.int().min(0)
-    const { active, trainingStepsLeft } = z
+    const { active, tier, trainingStepsLeft, usage } = z
       .object({
         active: z.boolean(),
+        tier: amount.nullish().catch(null),
+        usage: z
+          .object({
+            percent: z.number().nonnegative(),
+            purchasedPercent: z.number().nonnegative().nullish().catch(null),
+            isNegative: z.boolean(),
+            timeUntilNextPercent: amount.nullish().catch(null)
+          })
+          .nullish()
+          .catch(null),
         trainingStepsLeft: z.object({
           fixedTrainingStepsLeft: amount,
           purchasedTrainingSteps: amount
@@ -185,6 +195,15 @@ export class NovelAI {
     // No account identifiers, payment details, or raw subscription data escape this method.
     return {
       active,
+      tier: tier ?? null,
+      usage: usage
+        ? {
+            percent: usage.percent,
+            unavailable: usage.isNegative,
+            purchased: usage.purchasedPercent ?? null,
+            nextPercentSeconds: usage.timeUntilNextPercent ?? null
+          }
+        : null,
       fixed: trainingStepsLeft.fixedTrainingStepsLeft,
       purchased: trainingStepsLeft.purchasedTrainingSteps,
       fetchedAt: Date.now()

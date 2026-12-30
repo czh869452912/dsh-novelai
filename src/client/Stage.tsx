@@ -133,16 +133,30 @@ export function Stage({
       <div className="ni-stage-info ni-between">
         <div className="ni-stack ni-tight ni-grow">
           <b className="ni-ellipsis">{picture?.name ?? v.name}</b>
-          <small className="ni-ellipsis ni-mono">
-            {picture
-              ? [
-                  (job && modelLabel(job.recipe.model)) || 'PNG',
-                  picture.seed !== null ? 'Seed ' + picture.seed : '',
-                  picture.id === d.source ? '当前底图' : ''
-                ]
-                  .filter(Boolean)
-                  .join(' / ')
-              : modelLabel(v.model) + (v.fast ? ' · Medium' : '')}
+          <small className="ni-mono ni-picture-meta">
+            {picture ? (
+              <>
+                <span>{(job && modelLabel(job.recipe.model)) || 'PNG'}</span>
+                {picture.seed !== null && (
+                  <button
+                    type="button"
+                    className="ni-plain ni-mono ni-seed"
+                    title="复制种子"
+                    onClick={() =>
+                      run(async () => {
+                        await navigator.clipboard.writeText(String(picture.seed))
+                        note('种子已复制')
+                      })
+                    }
+                  >
+                    Seed {picture.seed}
+                  </button>
+                )}
+                {picture.id === d.source && <span>当前底图</span>}
+              </>
+            ) : (
+              modelLabel(v.model) + (v.fast ? ' · Medium' : '')
+            )}
           </small>
         </div>
         {picture ? (

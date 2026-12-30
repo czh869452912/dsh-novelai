@@ -315,5 +315,35 @@ export type AiReference = {
   quoteOnly?: boolean
   context?: string
 }
-export type Balance = { active: boolean; fixed: number; purchased: number; fetchedAt: number }
+export type Balance = {
+  active: boolean
+  tier: number | null
+  fixed: number
+  purchased: number
+  usage: {
+    percent: number
+    unavailable: boolean
+    purchased: number | null
+    nextPercentSeconds: number | null
+  } | null
+  fetchedAt: number
+}
+// This is a conservative explanation of Opus coverage, never a price quotation.
+export function opusStatus(account: Balance, preview: Preview) {
+  if (!account.active || account.tier !== 3) return undefined
+  const reasons: string[] = []
+  if (preview.action !== 'generate') reasons.push(actionLabel[preview.action])
+  if (preview.recipe.references.length) reasons.push('精确参考')
+  if (preview.samples !== 1) reasons.push('多张输出')
+  if (preview.width * preview.height > 1024 * 1024) reasons.push('大画幅')
+  if ((preview.steps ?? 0) > 28) reasons.push('超过 28 步')
+  if (reasons.length) return { warn: true, text: reasons.join('、') + '可能消耗 Anlas，请确认设置。' }
+  if (isV5(preview.recipe)) {
+    if (!account.usage) return { warn: true, text: '未收到 V5 用量数据，无法确认剩余额度。' }
+    if (account.usage.unavailable || account.usage.percent <= 0)
+      return { warn: true, text: 'V5 用量不足，本次可能消耗 Anlas。' }
+    return { warn: false, text: '符合 Opus 常规单图条件，预计使用 V5 额度，实际以服务端结算为准。' }
+  }
+  return { warn: false, text: '符合 Opus 常规单图条件，实际以服务端结算为准。' }
+}
 export type Rpc = <T = StudioState>(command: { op: string; [key: string]: unknown }) => Promise<T>

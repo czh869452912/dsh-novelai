@@ -785,6 +785,22 @@
 .nai .ni-stage-info small {
   font-size: 12px;
 }
+.nai .ni-picture-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 1px 9px;
+  user-select: text;
+}
+.nai .ni-picture-meta .ni-seed {
+  min-height: 0;
+  padding: 0;
+  border: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: copy;
+}
 .nai .ni-sample-action {
   background: var(--raised);
 }

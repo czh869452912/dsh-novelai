@@ -14,9 +14,13 @@ const api = new NovelAI(async (url, init) => {
   if (url.includes('suggest-tags?'))
     return Response.json({ tags: [{ tag: 'night sky' }, { tag: 'clear sky' }] })
   if (url.endsWith('/user/subscription')) {
+    if (init.headers.Authorization === 'Bearer invalid-fixture')
+      return new Response('hidden error detail', { status: 401 })
     assert.equal(init.headers.Authorization, 'Bearer ' + key)
     return Response.json({
       active: true,
+      tier: 3,
+      usage: { percent: 78, purchasedPercent: 0, isNegative: false, timeUntilNextPercent: 504 },
       trainingStepsLeft: { fixedTrainingStepsLeft: 800, purchasedTrainingSteps: 5 }
     })
   }
@@ -26,7 +30,12 @@ const api = new NovelAI(async (url, init) => {
   calls.push(payload)
   const p = payload.parameters
   if (!p) return Response.json({ images: [image(0, 256, 256)] })
-  return Response.json({ images: Array.from({ length: p.n_samples }, (_, i) => image(i, p.width, p.height)) })
+  return Response.json({
+    images: Array.from({ length: p.n_samples }, (_, i) => ({
+      ...image(i, p.width, p.height),
+      seed: 1000000000 + i
+    }))
+  })
 })
 const studio = new Studio(new Library(':memory:'), api, '')
 const app = await startStudio({ studio })
@@ -89,6 +98,9 @@ async function selectTab(name) {
 }
 async function generate() {
   await click(/预览并生成/)
+  await click('查询 Anlas 余额')
+  await wait('局部重绘可能消耗 Anlas，请确认设置。')
+  assert.equal(calls.length, 0)
   await click(/确认生成 \d+ 张/)
   await page
     .locator('.ni-stage-info')
@@ -158,9 +170,16 @@ try {
   await click('先连接 NovelAI')
   await click('测试标签服务')
   await wait('标签服务可用')
+  await input('NovelAI API Token').fill('invalid-fixture')
+  await click('验证令牌与余额')
+  await page.getByText(/401 · 令牌验证失败/).waitFor()
+  assert.ok(!(await page.locator('.ni-modal').innerText()).includes('hidden error detail'))
   await input('NovelAI API Token').fill(key)
   await click('验证令牌与余额')
   await wait('805 Anlas')
+  await wait('V5 额度剩余 78%')
+  await page.getByText(/Opus 订阅有效/).waitFor()
+  await fit('mobile Opus')
   assert.equal(calls.length, 0)
   await click('本次会话使用')
   await size(1140, 890)
@@ -172,8 +191,24 @@ try {
   assert.equal(calls.length, 1)
   await size(320, 680)
   await fit('mobile result')
+  const seedOnStage = page.locator('.ni-stage-info .ni-seed')
+  assert.equal(await seedOnStage.textContent(), 'Seed 1000000000')
+  assert.ok(
+    await seedOnStage.evaluate(
+      (e) =>
+        e.scrollWidth <= e.clientWidth + 1 &&
+        e.getBoundingClientRect().right <= e.closest('.ni-picture-meta').getBoundingClientRect().right + 1
+    )
+  )
   await size(640, 790)
   await fit('narrow result')
+  assert.ok(
+    await seedOnStage.evaluate(
+      (e) =>
+        e.scrollWidth <= e.clientWidth + 1 &&
+        e.getBoundingClientRect().right <= e.closest('.ni-picture-meta').getBoundingClientRect().right + 1
+    )
+  )
   await size(1140, 890)
   await click('生成记录')
   await wait('局部重绘 · 已完成')

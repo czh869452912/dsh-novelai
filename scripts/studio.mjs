@@ -7,6 +7,7 @@ import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 import { Library } from '../dist/server/library.js'
 import { Studio, publicError } from '../dist/server/service.js'
+import { startupToken } from './startup-token.mjs'
 
 // A loopback preview for editing and inspecting the exact same UI without a DSH account.
 // Examples go through the same proposal validation as the agent, but never contact a model.
@@ -103,7 +104,8 @@ export async function startStudio({
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const app = await startStudio({ port: Number(process.env.PORT ?? 4378) })
+  const studio = new Studio(new Library(resolve('.local/studio.db')), undefined, startupToken())
+  const app = await startStudio({ port: Number(process.env.PORT ?? 4378), studio })
   console.log('NovelAI 画台  ' + app.url)
   if (process.argv.includes('--open') && process.platform === 'win32') {
     const open = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', app.url], {

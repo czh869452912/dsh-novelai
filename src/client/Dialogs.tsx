@@ -16,6 +16,7 @@ import {
   actionLabel,
   medium,
   modelLabel,
+  opusStatus,
   samplers,
   type Balance,
   type Preview,
@@ -24,24 +25,32 @@ import {
 import { captions } from '../core/protocol.js'
 import { IconButton, ModalBox, PictureImg, useDesk } from './ui.js'
 
-function BalanceCheck({ token, compact = false }: { token?: string; compact?: boolean }) {
+function BalanceCheck({ token, preview }: { token?: string; preview?: Preview }) {
+  const compact = !!preview
   const { api, state, run } = useDesk()
   const [loading, wait] = useState(false)
   const [result, set] = useState<Balance>()
+  const hint = result && preview ? opusStatus(result, preview) : undefined
+  const limit = result?.usage
+  const [error, setError] = useState('')
   const seq = useRef(0)
   useEffect(() => {
     seq.current++
     set(undefined)
+    setError('')
     wait(false)
   }, [token, state.connection])
   function query() {
     const id = ++seq.current
     wait(true)
     set(undefined)
+    setError('')
     run(async () => {
       try {
         const data = await api<Balance>({ op: 'balance', token: token?.trim() || undefined })
         if (id === seq.current) set(data)
+      } catch (e) {
+        if (id === seq.current) setError(e instanceof Error ? e.message : '验证失败，请重试')
       } finally {
         if (id === seq.current) wait(false)
       }
@@ -56,11 +65,42 @@ function BalanceCheck({ token, compact = false }: { token?: string; compact?: bo
         </button>
         {result && <b>{(result.fixed + result.purchased).toLocaleString()} Anlas</b>}
       </div>
-      {result ? (
-        <small role="status">
-          验证成功 · {result.active ? '订阅有效' : '无有效订阅'} · 固定 {result.fixed} / 已购{' '}
-          {result.purchased} · {new Date(result.fetchedAt).toLocaleTimeString('zh-CN')}
-        </small>
+      {error ? (
+        <div role="alert" className="ni-warning">
+          {error}
+        </div>
+      ) : result ? (
+        <>
+          <small role="status">
+            验证成功 · {result.active ? (result.tier === 3 ? 'Opus 订阅有效' : '订阅有效') : '无有效订阅'} ·
+            固定 {result.fixed} / 已购 {result.purchased} ·{' '}
+            {new Date(result.fetchedAt).toLocaleTimeString('zh-CN')}
+          </small>
+          {limit && result.active && result.tier === 3 && (
+            <div className="ni-stack ni-tight">
+              <div className="ni-between">
+                <strong>V5 额度剩余 {limit.percent}%</strong>
+                {limit.unavailable ? (
+                  <small className="ni-danger">当前不可用</small>
+                ) : limit.percent >= 100 ? (
+                  <small>额度已满</small>
+                ) : (
+                  !!limit.nextPercentSeconds && (
+                    <small>约 {Math.ceil(limit.nextPercentSeconds / 60)} 分钟恢复 1%</small>
+                  )
+                )}
+              </div>
+              <progress
+                aria-label="V5 额度"
+                style={{ accentColor: 'var(--accent)', width: '100%', height: '9px' }}
+                max={100}
+                value={Math.min(limit.percent, 100)}
+              />
+              {!!limit.purchased && <small>另有已购额度 {limit.purchased}%</small>}
+            </div>
+          )}
+          {hint && <div className={hint.warn ? 'ni-warning' : 'ni-muted'}>{hint.text}</div>}
+        </>
       ) : (
         !compact && <small>按需向 NovelAI 查询订阅和余额。测试不会保存输入的令牌或生成图片。</small>
       )}
@@ -252,7 +292,7 @@ export function Confirm({
               : '本次将向 NovelAI 发送下方内容，可能消耗 Anlas。费用未知，不会自动重试。'}
           </span>
         </div>
-        {state.configured && <BalanceCheck compact />}
+        {state.configured && <BalanceCheck preview={v} />}
         <dl className="ni-spec">
           <dt>模型</dt>
           <dd>
