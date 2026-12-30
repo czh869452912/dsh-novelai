@@ -1,4 +1,4 @@
-import type { AiReference, Group, Recipe, Rpc, StudioState } from '../core/recipe.js'
+import type { AiReference, Group, Picture, Recipe, Rpc, StudioState } from '../core/recipe.js'
 import { diff } from '../core/recipe.js'
 export type Host = { rpc: Rpc; ask?: (ref: AiReference) => 'sent' | 'quoted'; demo?: boolean }
 type Snapshot = {
@@ -6,7 +6,8 @@ type Snapshot = {
   dirty: boolean
   error: string
   busy: boolean
-  focus?: { id: string; n: number }
+  focus?:
+    { id: string; n: number; kind: 'idea' } | { kind: 'connection' } | { kind: 'image'; picture: Picture }
 }
 export const explain = (error: unknown) => (error instanceof Error ? error.message : '操作失败，请重试')
 
@@ -61,8 +62,15 @@ export class Session {
     for (const fn of this.listeners) fn()
   }
   showIdea(id: string) {
-    this.set({ focus: { id, n: ++this.focusSeq } })
+    this.set({ focus: { kind: 'idea', id, n: ++this.focusSeq } })
     void this.refresh()
+  }
+  showImage(picture: Picture) {
+    this.set({ focus: { kind: 'image', picture } })
+    void this.refresh()
+  }
+  showConnection() {
+    this.set({ focus: { kind: 'connection' } })
   }
   clearFocus() {
     if (this.state.focus) this.set({ focus: undefined })
@@ -74,7 +82,7 @@ export class Session {
     this.polling = true
     try {
       const result = await this.host.rpc<
-        StudioState | { unchanged: true; configured: boolean; connection: StudioState['connection'] }
+        StudioState | ({ unchanged: true } & Pick<StudioState, 'configured' | 'connection' | 'direct'>)
       >({
         op: 'state',
         known: discard ? undefined : this.state.data?.stamp
@@ -82,8 +90,15 @@ export class Session {
       if (seq !== this.refreshId) return
       if ('unchanged' in result) {
         const data = this.state.data
-        if (data && data.connection !== result.connection)
-          this.set({ data: { ...data, connection: result.connection, configured: result.configured } })
+        if (data && (data.connection !== result.connection || data.direct !== result.direct))
+          this.set({
+            data: {
+              ...data,
+              connection: result.connection,
+              configured: result.configured,
+              direct: result.direct
+            }
+          })
         if (this.state.error && !this.state.dirty) this.set({ error: '' })
       } else this.set({ data: result, dirty: false, error: '' })
     } catch (e) {
@@ -138,6 +153,13 @@ export class Session {
     this.refreshId++
     this.set({ busy: true })
     try {
+      // Revocation must still work when the draft cannot be saved (e.g. a revision conflict).
+      if (action.op === 'direct' && action.enabled === false) {
+        const result = await this.host.rpc(action)
+        if (this.saving) await this.saving.catch(() => {})
+        if (this.state.data) this.set({ data: { ...this.state.data, direct: false } })
+        return result
+      }
       await this.flush()
       const before = this.state.data!
       const replacesDraft = action.op === 'review' || action.op === 'reset'

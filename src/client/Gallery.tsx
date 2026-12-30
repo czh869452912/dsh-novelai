@@ -337,6 +337,7 @@ export function HistoryBox({ close }: { close: () => void }) {
           <section className="ni-sheet ni-stack ni-tight" key={j.id}>
             <div className="ni-between ni-wrap">
               <b>
+                {j.direct && 'AI 直出 · '}
                 {actionLabel[j.action]} · {status[j.status]}
               </b>
               <small>{time(j.created)}</small>

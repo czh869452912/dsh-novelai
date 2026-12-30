@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState, createContext, useContext } from 'react'
-import { Check, ChevronDown, Lock, LockOpen, X, type LucideIcon } from 'lucide-react'
+import { Check, ChevronDown, Lock, LockOpen, X, Zap, type LucideIcon } from 'lucide-react'
 import {
   groups,
   type AiReference,
@@ -37,6 +37,34 @@ export type DeskContext = {
 export const Context = createContext<DeskContext | null>(null)
 export function useDesk() {
   return useContext(Context)!
+}
+export function DirectSwitch({
+  enabled,
+  disabled,
+  onClick
+}: {
+  enabled?: boolean
+  disabled: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className="ni-host-entry ni-opus"
+      role="switch"
+      aria-checked={!!enabled}
+      aria-label="Opus 直出"
+      disabled={disabled}
+      title={
+        enabled
+          ? '发“画一张…”即可出图，每次一张。点击关闭本会话直出'
+          : '允许本会话按明确指令直接生成一张文生图。检查 Opus 额度，实际费用以 NovelAI 为准'
+      }
+      onClick={onClick}
+    >
+      <Zap /> Opus 直出 <i aria-hidden="true" />
+    </button>
+  )
 }
 export const time = (date: number) =>
   new Date(date).toLocaleString('zh-CN', {
@@ -301,7 +329,7 @@ export function Toggle({
     </button>
   )
 }
-export async function loadImage(api: Rpc, id: string, thumb = false) {
+export async function loadImage(api: Rpc, id: string, thumb: boolean | 'chat' = false) {
   return 'data:image/png;base64,' + (await api<string>({ op: 'image', id, thumb }))
 }
 export function PictureImg({
@@ -309,8 +337,15 @@ export function PictureImg({
   thumb = false,
   name = '',
   ...props
-}: { id: string; thumb?: boolean; name?: string } & React.ImgHTMLAttributes<HTMLImageElement>) {
-  const { api } = useDesk()
+}: {
+  id: string
+  thumb?: boolean | 'chat'
+  name?: string
+  rpc?: Rpc
+} & React.ImgHTMLAttributes<HTMLImageElement>) {
+  const context = useContext(Context)
+  const { rpc, ...attributes } = props
+  const api = rpc ?? context!.api
   const [url, set] = useState('')
   useEffect(() => {
     let active = true
@@ -330,7 +365,7 @@ export function PictureImg({
   return url === 'error' ? (
     <span className="ni-danger">无法读取图片</span>
   ) : url ? (
-    <img alt={name} {...props} src={url} />
+    <img alt={name} {...attributes} src={url} />
   ) : (
     <span className="ni-loading" aria-label="读取图片" />
   )

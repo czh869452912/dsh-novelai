@@ -7,12 +7,15 @@ import {
   MessageSquarePlus,
   RotateCcw,
   Sparkles,
-  Trash2
+  Trash2,
+  WandSparkles
 } from 'lucide-react'
 import {
   diff,
   fieldNames,
   lockedKeys,
+  medium,
+  mediaIds,
   modelLabel,
   refTypes,
   samplers,
@@ -121,6 +124,16 @@ function Idea({ idea }: { idea: Candidate }) {
   }
   const [choices, set] = useState(changed)
   const keys = choices.filter((k) => !blocked[k])
+  const direct =
+    session.host.ask &&
+    state.direct &&
+    state.rev === idea.base &&
+    !edited.length &&
+    !mediaIds(idea.after).length &&
+    !mediaIds(d).length &&
+    idea.after.samples === 1 &&
+    idea.after.width * idea.after.height <= 1024 * 1024 &&
+    (medium(idea.after) || idea.after.steps <= 28)
   const displayed = { ...d }
   for (const k of changed) Object.assign(displayed, { [k]: idea.after[k] })
   const [remove, confirm] = useState(false)
@@ -193,6 +206,25 @@ function Idea({ idea }: { idea: Candidate }) {
             </button>
           )}
           <span className="ni-spacer" />
+          {direct && (
+            <button
+              className="ni-soft"
+              disabled={
+                busy || keys.length !== changed.length || state.jobs.some((j) => j.status === 'running')
+              }
+              title="使用完整方案生成一张，不改动当前草稿"
+              onClick={() =>
+                ask({
+                  label: '使用方案',
+                  direct: true,
+                  body: idea.title,
+                  request: '使用这份完整方案直接画一张，不要另改参数。nai_generate idea=' + idea.id
+                })
+              }
+            >
+              <WandSparkles /> 用这份出图
+            </button>
+          )}
           <button className="ni-primary" disabled={!keys.length || busy} onClick={() => review(keys)}>
             <Check />
             采纳 {keys.length} 项

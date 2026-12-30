@@ -5,6 +5,7 @@ import { dirname } from 'node:path'
 import { z } from 'zod'
 import {
   diff,
+  directInput,
   emptyRecipe,
   fieldNames,
   issues,
@@ -33,7 +34,12 @@ export const uuid = () => randomUUID().replaceAll('-', '')
 const conflict = '草稿已在另一处更新，请先重新载入并核对修改'
 const pictureFields = 'id,name,width,height,kind,seed,created,star,job'
 type Row = { rev: number; stamp: number; draft: string; locks: string }
-type RawJob = Omit<Job, 'recipe' | 'images' | 'recoverable'> & { recipe: string; recoverable: number }
+export type DrawRequest = { id: string; time: number; base?: number; idea?: string }
+type RawJob = Omit<Job, 'recipe' | 'images' | 'recoverable' | 'direct'> & {
+  recipe: string
+  recoverable: number
+  direct: number
+}
 type RawPicture = Omit<Picture, 'star'> & { star: number }
 const picture = (row: RawPicture): Picture => ({ ...row, star: !!row.star })
 const readRecipe = (s: string): Recipe => recipe.parse(JSON.parse(s))
@@ -74,6 +80,10 @@ export class Library {
       );
       CREATE INDEX IF NOT EXISTS jobs_by_session ON jobs(sid,created);
       CREATE UNIQUE INDEX IF NOT EXISTS serial_requests ON jobs(status) WHERE status='running';
+      CREATE TABLE IF NOT EXISTS chat_draws(
+        sid TEXT NOT NULL REFERENCES desks, request TEXT NOT NULL, job TEXT NOT NULL UNIQUE REFERENCES jobs,
+        PRIMARY KEY(sid,request)
+      );
       CREATE TABLE IF NOT EXISTS pictures(
         sid TEXT NOT NULL REFERENCES desks, id TEXT PRIMARY KEY, name TEXT NOT NULL, width INTEGER NOT NULL,
         height INTEGER NOT NULL, kind TEXT NOT NULL, seed INTEGER, created INTEGER NOT NULL, star INTEGER NOT NULL DEFAULT 0,
@@ -211,11 +221,53 @@ export class Library {
       after: readRecipe(draft)
     }))
   }
+  private agentEdit(sid: string, current: ReturnType<Library['desk']>, next: Recipe) {
+    const { draft, locks } = current
+    const changed = diff(draft, next)
+    const protectedFields = lockedKeys(locks)
+    const locked = changed.filter((k) => protectedFields.has(k))
+    if (locked.length) throw Error('不可修改作者锁定的字段 · ' + locked.map((k) => fieldNames[k]).join('、'))
+    if (next.mask && next.source !== draft.source && next.mask === draft.mask)
+      throw Error('更换底图后请解除原蒙版')
+    this.validateSources(sid, next)
+    limitBytes(next, 128 * 1024)
+    const errors = issues(next)
+    if (errors.length) throw Error(errors.map((v) => v.message).join('。'))
+    return changed
+  }
+  directDraft(sid: string, input: unknown, request: DrawRequest) {
+    const { base, image, idea, changes } = directInput.parse(input)
+    if (request.base !== undefined && request.base !== base)
+      throw Error('画稿版本已变更，请作者重新发出绘图指令')
+    if (request.idea && (idea !== request.idea || Object.keys(changes ?? {}).length))
+      throw Error('请原样使用作者点选的方案，不能另改参数')
+    if (image && idea) throw Error('请选择一张成图或一份方案作为起点')
+    const current = this.desk(sid, base)
+    const { draft, locks } = current
+    let start = draft
+    if (idea) {
+      const proposal = this.ideas(sid, idea)[0]
+      if (!proposal || proposal.base !== base) throw Error('方案已处理或版本已变更，请根据当前画稿重新构图')
+      start = proposal.after
+    } else if (image) {
+      const pic = this.picture(sid, image)
+      const job = pic.job && this.history(sid, 0, pic.job)[0]
+      if (!job || job.action !== 'generate') throw Error('仅可沿用当前会话的文生图配方')
+      start = { ...job.recipe, seed: pic.seed ?? job.recipe.seed }
+    }
+    if (mediaIds(draft).length || mediaIds(start).length)
+      throw Error('对话直出不发送图片。请在画台确认带底图、蒙版或精确参考的请求')
+    // Reapply the author's current locks before applying explicit changes.
+    const preserved = Object.fromEntries([...lockedKeys(locks)].map((k) => [k, draft[k]]))
+    const next = recipe.parse({ ...start, brief: draft.brief, ...preserved, ...changes, samples: 1 })
+    this.agentEdit(sid, current, next)
+    return { base, draft: next, idea }
+  }
   propose(sid: string, input: unknown) {
     const { base, variants } = proposalInput.parse(input)
     return this.atomic(() => {
-      const { draft, locks } = this.desk(sid, base)
-      const protectedFields = lockedKeys(locks)
+      const current = this.desk(sid, base)
+      const { draft } = current
       const count = this.one<{ n: number }>(
         "SELECT count(*) AS n FROM ideas WHERE sid=? AND status='pending'",
         sid
@@ -224,17 +276,8 @@ export class Library {
       const created = Date.now()
       const ideas = variants.map(({ title, reason, changes }) => {
         const next = recipe.parse({ ...draft, ...changes })
-        const changed = diff(draft, next)
+        const changed = this.agentEdit(sid, current, next)
         if (!changed.length) throw Error('没有修改内容，请仅提交有变化的字段')
-        const locked = changed.filter((k) => protectedFields.has(k))
-        if (locked.length)
-          throw Error('不可修改作者锁定的字段 · ' + locked.map((k) => fieldNames[k]).join('、'))
-        if (next.mask && next.source !== draft.source && next.mask === draft.mask)
-          throw Error('更换底图后请解除原蒙版')
-        this.validateSources(sid, next)
-        limitBytes(next, 128 * 1024)
-        const errors = issues(next)
-        if (errors.length) throw Error(errors.map((v) => v.message).join('。'))
         const id = uuid()
         this.run(
           'INSERT INTO ideas(sid,id,base,title,reason,created,original,draft) VALUES(?,?,?,?,?,?,?,?)',
@@ -396,7 +439,7 @@ export class Library {
   }
   history(sid: string, offset = 0, job?: string): Job[] {
     const rows = this.all<RawJob>(
-      'SELECT id,created,action,status,recipe,message,(receipt IS NOT NULL) AS recoverable,acknowledged FROM jobs WHERE sid=?' +
+      'SELECT id,created,action,status,recipe,message,(receipt IS NOT NULL) AS recoverable,acknowledged,EXISTS(SELECT 1 FROM chat_draws WHERE job=jobs.id) AS direct FROM jobs WHERE sid=?' +
         (job ? ' AND id=?' : '') +
         ' ORDER BY created DESC,rowid DESC LIMIT 16 OFFSET ?',
       sid,
@@ -407,6 +450,7 @@ export class Library {
       ...row,
       recipe: readRecipe(row.recipe),
       recoverable: !!row.recoverable,
+      direct: !!row.direct,
       images: this.all<RawPicture>(
         'SELECT ' + pictureFields + ' FROM pictures WHERE sid=? AND job=? ORDER BY rowid',
         sid,
@@ -426,10 +470,21 @@ export class Library {
       configured
     }
   }
-  begin(sid: string, job: Job, rev: number) {
+  chatJob(sid: string, request: string) {
+    const row = this.one<{ job: string }>(
+      'SELECT job FROM chat_draws WHERE sid=? AND request=?',
+      sid,
+      request
+    )
+    return row ? this.history(sid, 0, row.job)[0] : undefined
+  }
+  begin(sid: string, job: Job, rev: number, request?: DrawRequest) {
     recipe.parse(job.recipe)
     this.atomic(() => {
       this.desk(sid, rev)
+      if (request && this.chatJob(sid, request.id)) throw Error('这条绘图指令已提交，请查看原生成记录')
+      if (request?.idea && this.ideas(sid, request.idea)[0]?.base !== rev)
+        throw Error('方案已处理或版本已变更，本次未出图')
       if (this.one("SELECT 1 FROM jobs WHERE status='running'"))
         throw Error('另有请求正在处理，完成后可再次确认')
       if (this.one("SELECT 1 FROM jobs WHERE sid=? AND status='unknown' AND acknowledged=0", sid))
@@ -443,6 +498,7 @@ export class Library {
         job.action,
         JSON.stringify(job.recipe)
       )
+      if (request) this.run('INSERT INTO chat_draws(sid,request,job) VALUES(?,?,?)', sid, request.id, job.id)
       this.bump(sid)
     })
   }

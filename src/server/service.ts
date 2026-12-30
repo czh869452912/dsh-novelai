@@ -10,13 +10,15 @@ import {
   MAX_SEED,
   medium,
   models,
+  opusExceptions,
+  opusStatus,
   recipe,
   type Job,
   type Preview
 } from '../core/recipe.js'
 import { buildRequest, captions, freezeDraft, upscaleRequest } from '../core/protocol.js'
-import { Library, uuid, sessionId } from './library.js'
-import { MB, decode64, normalizeImage, readPng, resize, encode } from './pixels.js'
+import { Library, uuid, sessionId, type DrawRequest } from './library.js'
+import { MB, decode64, normalizeImage, readPng, thumbnail } from './pixels.js'
 import { NovelAI, ProviderError, tokenSchema, decodeResponse } from './transport.js'
 
 const rev = z.int().min(0)
@@ -52,7 +54,11 @@ const command = z.discriminatedUnion('op', [
     data: z.string().max(23 * MB),
     name: z.string().trim().min(1).max(160)
   }),
-  z.strictObject({ op: z.literal('image'), id, thumb: z.boolean().default(false) }),
+  z.strictObject({
+    op: z.literal('image'),
+    id,
+    thumb: z.union([z.boolean(), z.literal('chat')]).default(false)
+  }),
   z.strictObject({ op: z.literal('picture'), id }),
   z.strictObject({ op: z.literal('shareForVision'), id }),
   z.strictObject({ op: z.literal('star'), id, star: z.boolean() }),
@@ -64,6 +70,7 @@ const command = z.discriminatedUnion('op', [
     search: z.string().max(200).default('')
   }),
   z.strictObject({ op: z.literal('connect'), token: z.string().max(4096) }),
+  z.strictObject({ op: z.literal('direct'), enabled: z.boolean() }),
   z.strictObject({ op: z.literal('balance'), token: tokenSchema.optional() }),
   z.strictObject({
     op: z.literal('suggest'),
@@ -85,11 +92,25 @@ export function publicError(error: unknown) {
   if (error instanceof Error && /[\u3400-\u9fff]/u.test(error.message)) return error.message.slice(0, 320)
   return '处理失败，请检查本地存储、连接和请求参数'
 }
+function drawingReceipt(job: Job, reused: boolean) {
+  const image = job.images[0]
+  return {
+    status: job.status,
+    job: job.id,
+    reused,
+    message: job.message || (job.status === 'running' ? '已提交，请等待画库更新，不要重复提交' : undefined),
+    image,
+    model: job.recipe.model,
+    steps: medium(job.recipe) ? 14 : job.recipe.steps,
+    seed: image?.seed ?? job.recipe.seed
+  }
+}
 export class Studio {
   private tokens = new Map<string, string>()
+  private direct = new Map<string, { since: number }>()
   private tickets = new Map<string, Preview>()
   private vision = new Map<string, { id: string; grant: string; expires: number }>()
-  private pending = new Set<Promise<void>>()
+  private pending = new Set<Promise<unknown>>()
   private readonly fallback: string
   constructor(
     readonly db: Library,
@@ -105,13 +126,18 @@ export class Studio {
     return this.tokens.has(sid) ? 'session' : this.fallback ? 'environment' : 'none'
   }
   state(sid: string) {
-    return { ...this.db.state(sid, !!this.key(sid)), connection: this.connection(sid) }
+    return {
+      ...this.db.state(sid, !!this.key(sid)),
+      connection: this.connection(sid),
+      direct: this.direct.has(sid)
+    }
   }
   async settle() {
     await Promise.allSettled([...this.pending])
   }
   async close() {
     this.tokens.clear()
+    this.direct.clear()
     this.tickets.clear()
     this.vision.clear()
     await this.settle()
@@ -123,14 +149,7 @@ export class Studio {
       throw Error('没有有效的看图授权。请作者重新在图片详情中选择「AI 看图」。')
     this.vision.delete(sid)
     const image = readPng(this.db.bytes(sid, entry.id))
-    const scale = Math.min(1, 768 / Math.max(image.width, image.height))
-    const data = encode(
-      resize(
-        image,
-        Math.max(1, Math.round(image.width * scale)),
-        Math.max(1, Math.round(image.height * scale))
-      )
-    )
+    const data = thumbnail(image, 768)
     return { id: entry.id, data }
   }
   private preview(sid: string, rev: number, upscale?: string): Preview {
@@ -205,8 +224,23 @@ export class Studio {
     const token = this.key(sid)
     if (!token) throw Error('请先连接 NovelAI')
     this.db.desk(sid, view.revision)
+    void this.start(sid, token, view, view.revision)
+  }
+  private track<T>(task: Promise<T>) {
+    this.pending.add(task)
+    const done = () => this.pending.delete(task)
+    void task.then(done, done)
+    return task
+  }
+  private start(
+    sid: string,
+    token: string,
+    view: Pick<Preview, 'ticket' | 'action' | 'recipe'>,
+    revision: number,
+    request?: DrawRequest
+  ) {
     const job: Job = {
-      id: ticket,
+      id: view.ticket,
       action: view.action,
       recipe: view.recipe,
       created: Date.now(),
@@ -215,12 +249,81 @@ export class Studio {
       images: []
     }
     const payload = this.prepare(sid, job)
-    // Persist the used ticket before network I/O. Returning immediately lets the author continue editing.
-    this.db.begin(sid, job, view.revision)
-    const task = this.submit(sid, job, token, payload)
-    this.pending.add(task)
-    const done = () => this.pending.delete(task)
-    void task.then(done, done)
+    // Claim a ticket and (for chat) the originating message before the only billable POST.
+    this.db.begin(sid, job, revision, request)
+    return this.track(this.submit(sid, job, token, payload))
+  }
+  directStatus(sid: string, request?: DrawRequest) {
+    const permission = this.direct.get(sid)
+    let reason = ''
+    if (!permission) reason = '作者可在对话输入框旁开启「Opus 直出」'
+    else if (!request || request.time < permission.since || Date.now() - request.time > 600000)
+      reason = '需要作者在当前对话发出新的绘图指令，例如「画一张月下灯塔」或「直接出图，沿用第二份方案」'
+    const previous = !reason && request ? this.db.chatJob(sid, request.id) : undefined
+    if (previous) reason = '本条指令已经提交，不再生成'
+    return {
+      enabled: !!permission,
+      allowed: !reason,
+      reason: reason || undefined,
+      previous: previous ? drawingReceipt(previous, true) : undefined,
+      limits: '每条明确指令限一张文生图，最多 1,048,576 像素、28 步。沿用锁定项，不会覆盖草稿。'
+    }
+  }
+  // Only the DSH tool adapter can supply a live request. There is deliberately
+  // no RPC accepting message IDs, authorization flags or raw generation payloads.
+  generateDirect(
+    sid: string,
+    input: unknown,
+    signal: AbortSignal,
+    current: () => Promise<DrawRequest | undefined>
+  ) {
+    return this.track(this.draw(sid, input, signal, current))
+  }
+  private async draw(
+    sid: string,
+    input: unknown,
+    signal: AbortSignal,
+    current: () => Promise<DrawRequest | undefined>
+  ) {
+    const request = await current()
+    signal.throwIfAborted()
+    this.db.timeout()
+    const permission = this.direct.get(sid)
+    const status = this.directStatus(sid, request)
+    if (status.previous) return status.previous
+    if (!request || !status.allowed) throw Error(status.reason)
+    const token = this.key(sid)
+    if (!token) throw Error('请先在画台连接 NovelAI')
+    const { base, draft, idea } = this.db.directDraft(sid, input, request)
+    const recipe = freezeDraft(draft, randomInt(MAX_SEED + 1))
+    const view = {
+      ticket: uuid(),
+      action: 'generate' as const,
+      recipe,
+      width: recipe.width,
+      height: recipe.height,
+      samples: recipe.samples,
+      steps: medium(recipe) ? 14 : recipe.steps
+    }
+    const exceptions = opusExceptions(view)
+    if (exceptions.length) throw Error(exceptions.join('、') + '不在 Opus 直出范围，请提交方案让作者预览')
+    const account = await this.api.balance(token).catch((e) => {
+      if (e instanceof ProviderError) throw e
+      throw Error('无法核实 Opus 额度，本次未出图')
+    })
+    const coverage = opusStatus(account, view)
+    if (!coverage || coverage.warn)
+      throw Error((coverage?.text ?? '未确认有效的 Opus 订阅。') + '请改为提交构图方案')
+    const live = await current()
+    signal.throwIfAborted()
+    if (live?.id !== request.id || permission !== this.direct.get(sid) || token !== this.key(sid))
+      throw Error('出图授权已变更，本次未提交')
+    const check = this.directStatus(sid, live)
+    if (check.previous) return check.previous
+    if (!check.allowed) throw Error(check.reason)
+    // Once sent, finish storing the response even if the conversation stops.
+    await this.start(sid, token, view, base, { ...request, idea })
+    return drawingReceipt(this.db.history(sid, 0, view.ticket)[0], false)
   }
   private async submit(sid: string, job: Job, token: string, payload: string) {
     let received = false
@@ -255,7 +358,12 @@ export class Studio {
     switch (cmd.op) {
       case 'state':
         if (this.db.stamp(sid) === cmd.known)
-          return { unchanged: true, configured: !!this.key(sid), connection: this.connection(sid) }
+          return {
+            unchanged: true,
+            configured: !!this.key(sid),
+            connection: this.connection(sid),
+            direct: this.direct.has(sid)
+          }
         break
       case 'save':
         this.db.save(sid, cmd.rev, cmd.draft, [...new Set(cmd.locks)], cmd.label)
@@ -289,6 +397,8 @@ export class Studio {
       case 'history':
         return this.db.history(sid, cmd.offset, cmd.id)
       case 'image':
+        if (cmd.thumb === 'chat')
+          return thumbnail(readPng(this.db.bytes(sid, cmd.id)), 720).toString('base64')
         return this.db.bytes(sid, cmd.id, cmd.thumb).toString('base64')
       case 'star':
         this.db.star(sid, cmd.id, cmd.star)
@@ -301,6 +411,14 @@ export class Studio {
           if (!token.success) throw Error('令牌格式不正确，请粘贴单独的 API Token')
           this.tokens.set(sid, token.data)
         }
+        this.direct.delete(sid)
+        break
+      }
+      case 'direct': {
+        if (cmd.enabled) {
+          if (!this.key(sid)) throw Error('请先在画台连接 NovelAI')
+          this.direct.set(sid, { since: Date.now() })
+        } else this.direct.delete(sid)
         break
       }
       case 'suggest':

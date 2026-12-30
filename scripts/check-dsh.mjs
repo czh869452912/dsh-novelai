@@ -11,11 +11,12 @@ if (!existsSync(cli)) throw Error('请先运行 npm run setup:dsh 或设置 DSH_
 mkdirSync('.lab', { recursive: true })
 const root = resolve('.lab')
 const home = mkdtempSync(join(root, 'web-test-'))
+const chatOnly = process.env.NAI_TEST_CHAT === '1' || process.argv.includes('--chat-only')
 const env = {
   ...environment(home),
   DSH_WORLD_DB: join(home, 'world-qa.db'),
   DSH_NOVELAI_DB: join(home, 'qa.db'),
-  NOVELAI_TOKEN: '',
+  NOVELAI_TOKEN: chatOnly ? key : '',
   DSH_NAI_TEST_KEY: 'fixture-only'
 }
 const plugin = process.env.NAI_TEST_PACKAGE ? resolve(process.env.NAI_TEST_PACKAGE) : pluginLink
@@ -39,12 +40,99 @@ const model = createServer(async (req, res) => {
   if (JSON.stringify(messages).includes(key)) errors.push('测试令牌进入了模型上下文')
   const names = tools.map((t) => t.function?.name)
   const desired = JSON.stringify(messages).includes('山顶的灯塔')
-  let delta = { role: 'assistant', content: '山顶的灯塔' },
+  let delta = { role: 'assistant', content: chatOnly ? '山巅的观星台' : '山顶的灯塔' },
     reason = 'stop'
   const share = messages.findLast(
     (m) => m.role === 'user' && /grant=[a-f0-9]{32}/.test(JSON.stringify(m.content))
   )
-  if (share && names.includes('nai_look')) {
+  const directAt = messages.findLastIndex(
+    (m) => m.role === 'user' && /画一张山巅的观星台|直接出图 · 1 张|再画一张/.test(JSON.stringify(m.content))
+  )
+  const planAt = messages.findLastIndex(
+    (m) => m.role === 'user' && /份构图方案/.test(JSON.stringify(m.content))
+  )
+  if (chatOnly && planAt > directAt && names.includes('nai_propose')) {
+    const used = messages.slice(planAt).filter((m) => m.role === 'tool')
+    if (used.length < 2) {
+      const base = Number(String(used[0]?.content || '').match(/"base":\s*(\d+)/)?.[1] ?? 0)
+      const fn = used.length
+        ? {
+            name: 'nai_propose',
+            arguments: JSON.stringify({
+              base,
+              variants: [
+                {
+                  title: '月下的木屋',
+                  reason: '保留远景',
+                  changes: { prompt: 'moonlit observatory', title: '月色', seed: 314159 }
+                }
+              ]
+            })
+          }
+        : { name: 'nai_read', arguments: '{}' }
+      delta = {
+        role: 'assistant',
+        tool_calls: [{ index: 0, id: 'call_' + crypto.randomUUID(), type: 'function', function: fn }]
+      }
+      reason = 'tool_calls'
+    } else delta.content = '月下木屋方案已提交。'
+  } else if (directAt > messages.indexOf(share) && directAt >= 0 && names.includes('nai_generate')) {
+    const used = messages.slice(directAt).filter((m) => m.role === 'tool')
+    const request = JSON.stringify(messages[directAt].content)
+    const panel = request.includes('直接出图 · 1 张')
+    const imageId = request.match(/nai_read image=([a-z0-9]{32})/)?.[1]
+    const ideaId = request.match(/nai_generate idea=([a-z0-9]{32})/)?.[1]
+    if (request.includes('再画一张') && !imageId) errors.push('继续改未带入成图 ID')
+    if (used.length < 3) {
+      const last = String(used[0]?.content || '')
+      if (used.length === 1 && !last.includes('"allowed":true'))
+        errors.push('当前绘图请求未被识别 ' + last.slice(-236))
+      const base = Number(last.match(/"base":\s*(\d+)/)?.[1] ?? 0)
+      const fn = used.length
+        ? {
+            name: 'nai_generate',
+            arguments: JSON.stringify(
+              ideaId
+                ? { base, idea: ideaId }
+                : imageId
+                  ? {
+                      base,
+                      image: imageId,
+                      changes: { title: '观星台的晨光', prompt: 'observatory, sunrise' }
+                    }
+                  : {
+                      base,
+                      changes: {
+                        prompt: 'mountain observatory, milky way, wooden hut, midnight',
+                        title: panel ? '选段配图' : '星野观测站',
+                        seed: 314159
+                      }
+                    }
+            )
+          }
+        : { name: 'nai_read', arguments: JSON.stringify({ image: imageId }) }
+      delta = {
+        role: 'assistant',
+        tool_calls: [{ index: 0, id: 'call_' + crypto.randomUUID(), type: 'function', function: fn }]
+      }
+      reason = 'tool_calls'
+    } else {
+      if (
+        !String(used[1].content).includes('"status":"success"') ||
+        !String(used[2].content).includes('"reused":true')
+      ) {
+        errors.push('直出或去重失败 ' + String(used[1].content).slice(0, 210))
+      }
+      if (JSON.stringify(used).includes('data:image/')) errors.push('直出未经授权向对话模型发送图片')
+      delta.content = ideaId
+        ? '已使用所选方案出图。'
+        : imageId
+          ? '沿用了上一张图的种子。'
+          : panel
+            ? '选段配图已保存。'
+            : '观星台已保存到画库。'
+    }
+  } else if (share && names.includes('nai_look')) {
     const grant = JSON.stringify(share.content).match(/grant=([a-f0-9]{32})/)[1]
     const looked = messages.some((m) => JSON.stringify(m.tool_calls || []).includes('nai_look'))
     if (!looked) {
@@ -226,87 +314,205 @@ try {
     await click('请选择模型')
     await page.getByText('Test', { exact: true }).last().click()
   }
-  await click('打开画台')
-  await page.locator('.nai .ni-desk').first().waitFor()
-  await page.waitForTimeout(650)
-  await page.screenshot({ path: '.lab/' + label + '-desk.png' })
-  console.log('DSH plugin loaded')
-  const desk = page.locator('.nai:visible').last()
-  if (manual) {
-    await desk.getByRole('button', { name: '载入示例' }).click()
-    await desk.locator('.ni-version').filter({ hasText: /^v1$/ }).waitFor()
-    await desk.getByRole('button', { name: /预览并生成/ }).click()
-    await desk.getByText('先连接 NovelAI', { exact: true }).waitFor()
-    await desk.getByText('返回编辑', { exact: true }).click()
-    assert.equal(requests, 0)
-    assert.equal(existsSync(join(home, 'submitted.txt')), false)
+  // Use the bundled sample as the provider response. No real account is used.
+  const sample = await page.evaluate(
+    async (source) => {
+      const img = new Image()
+      img.src = source
+      await img.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = 832
+      canvas.height = 1216
+      canvas.getContext('2d').drawImage(img, 0, 0, 832, 1216)
+      return canvas.toDataURL().split(',')[1]
+    },
+    'data:image/webp;base64,' + readFileSync('assets/midnight.webp').toString('base64')
+  )
+  writeFileSync(join(home, 'sample.png'), Buffer.from(sample, 'base64'))
+  const toggle = page.locator('.ni-dock:visible').getByRole('switch', { name: 'Opus 直出' }).first()
+  const composer = page.locator('[contenteditable=true]:visible').first()
+  async function firstDrawing() {
+    await composer.click()
+    await page.keyboard.insertText('画一张山巅的观星台，木屋里有暖光，天空要有银河')
+    await page.keyboard.press('Enter')
+    const tail = page.locator('.ni-tail .ni-drawing').first()
+    await page.getByText('观星台已保存到画库。', { exact: true }).first().waitFor({ timeout: 20000 })
     assert.deepEqual(errors, [])
-    console.log('Manual editing and offline preview OK with an empty DSH model configuration')
-  } else {
-    await desk.getByLabel('创作构想', { exact: true }).fill('山顶的灯塔，柔和夜光')
-    await desk.getByRole('button', { name: '2 个方案' }).click()
-    await desk.getByRole('button', { name: '让 AI 构图' }).click()
-    await desk.getByText('风中的灯塔', { exact: true }).first().waitFor({ timeout: 20000 })
-    await page.locator('.ni-tail').getByText('风中的灯塔', { exact: true }).waitFor()
-    await page.waitForTimeout(350)
-    await desk
-      .locator('.ni-toast button')
-      .first()
-      .click({ timeout: 500 })
-      .catch(() => {})
-    await page.screenshot({ path: '.lab/' + label + '-ideas.png' })
-    await desk.getByRole('button', { name: '对比方案' }).click()
-    await desk.getByRole('button', { name: '返回审阅' }).waitFor()
-    await page.screenshot({ path: '.lab/' + label + '-compare.png' })
-    await desk.getByRole('button', { name: '返回审阅' }).click()
-    await desk
-      .getByRole('button', { name: /采纳 \d+ 项/ })
-      .first()
-      .click()
-    await desk.getByRole('button', { name: /预览并生成/ }).click()
-    await desk.getByText('先连接 NovelAI', { exact: true }).waitFor()
-    await desk.getByText('返回编辑', { exact: true }).click()
-    await page.screenshot({ path: '.lab/' + label + '-result.png' })
-    assert.ok(calls >= 3, 'fixture must receive the full tool loop')
-    await page.locator('.ni-tail').getByText('风中的灯塔', { exact: true }).first().click()
-    await desk.getByText('这份方案已不在待选列表').waitFor()
-    await desk.getByText('查看其他待选方案').click()
-    await desk.getByText('提案后有修改').waitFor()
-    await desk.locator('.ni-nav').getByText('创作', { exact: true }).click()
-    await desk.getByRole('button', { name: '连接 NovelAI', exact: true }).click()
-    await desk.getByLabel('NovelAI API Token', { exact: true }).fill(key)
-    await desk.getByRole('button', { name: '本次会话使用' }).click()
-    await desk.locator('.ni-modal').waitFor({ state: 'detached' })
-    await desk.getByRole('button', { name: /预览并生成/ }).click()
-    await desk.getByRole('button', { name: '确认生成 1 张' }).click()
-    await desk
-      .locator('.ni-stage-info')
-      .getByText(/Seed 100/)
-      .waitFor()
-    assert.equal(readFileSync(join(home, 'submitted.txt'), 'utf8'), 'generate\n')
-    await desk.getByRole('button', { name: '从本机导入图片', exact: true }).click()
-    const file = page.waitForEvent('filechooser')
-    await desk.getByRole('button', { name: '从本机导入', exact: true }).click()
-    await (await file).setFiles('assets/midnight.webp')
-    await desk.getByRole('button', { name: 'AI 看图', exact: true }).click({ timeout: 20000 })
-    await desk.getByRole('button', { name: '分享给当前模型' }).click()
-    await page.getByText('已收到分享的图片副本。', { exact: true }).first().waitFor({ timeout: 16000 })
-    assert.ok(vision)
+    await tail.locator('img').waitFor()
+    return tail
+  }
+  if (chatOnly) {
+    await toggle.click()
+    await page.locator('.ni-dock:visible [aria-checked="true"]').first().waitFor()
+    await page.setViewportSize({ width: 1460, height: 1090 })
+    const tail = await firstDrawing()
+    await page.waitForTimeout(550)
+    await page.screenshot({ path: '.lab/' + label + '-chat.png' })
+    await page.setViewportSize({ width: 1000, height: 840 })
+    await page.waitForTimeout(300)
+    await page.screenshot({ path: '.lab/' + label + '-chat-compact.png' })
+    assert.ok(await tail.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), '成图卡片横向溢出')
+    await page.setViewportSize({ width: 1520, height: 960 })
+    assert.equal(readFileSync(join(home, 'submitted.txt'), 'utf8'), 'direct\n')
     const sent = requests
-    const composer = page.locator('[contenteditable=true]:visible').first()
-    await desk.getByRole('button', { name: '查看图像详情' }).click()
-    await desk.getByRole('button', { name: '引用到对话' }).click()
+    await tail.getByRole('button', { name: '继续改' }).click()
     await composer.getByText('沿用这张图', { exact: true }).first().waitFor()
-    await composer.fill('保留我正在写的内容')
+    assert.match(await composer.textContent(), /再画一张/)
+    assert.equal(requests, sent)
+    await page.keyboard.press('End')
+    await page.keyboard.insertText('把银河换成晨光')
+    await page.keyboard.press('Enter')
+    await page.getByText('沿用了上一张图的种子。', { exact: true }).first().waitFor({ timeout: 15000 })
+    assert.deepEqual(errors, [])
+    const last = page.locator('.ni-tail .ni-drawing').last()
+    await last.getByText('观星台的晨光', { exact: true }).waitFor()
+    await last.getByText(/Seed 314159/).waitFor()
+    const downloaded = page.waitForEvent('download')
+    await last.getByRole('button', { name: '下载原图' }).click()
+    assert.equal((await downloaded).suggestedFilename(), '观星台的晨光.png')
+    await page.reload()
+    await page.locator('.ni-tail .ni-drawing').last().getByText('观星台的晨光', { exact: true }).waitFor()
+    assert.equal(readFileSync(join(home, 'submitted.txt'), 'utf8'), 'direct\ndirect\n')
+    await click('打开画台')
+    const desk = page.locator('.nai:visible').last()
+    await desk
+      .getByLabel('创作构想', { exact: true })
+      .fill('“今晚能看到银河吗？”她轻轻地拉开了观星台的木门。')
+    await desk.getByLabel('构图方式', { exact: true }).selectOption('excerpt')
+    await desk.getByRole('button', { name: '直接画 1 张' }).click()
+    await page.getByText('选段配图已保存。', { exact: true }).first().waitFor({ timeout: 15000 })
+    await page.locator('.ni-tail .ni-drawing').nth(2).locator('img').waitFor()
+    assert.equal(readFileSync(join(home, 'submitted.txt'), 'utf8'), 'direct\ndirect\ndirect\n')
+    assert.equal(await page.locator('.ni-tail .ni-drawing').count(), 3)
+    assert.equal(await desk.locator('.ni-modal').count(), 0)
+    assert.equal(await desk.getByLabel('画面描述', { exact: true }).inputValue(), '')
+    await desk.locator('.ni-stage-info').getByText('选段配图', { exact: true }).waitFor()
     await desk.getByRole('button', { name: '让 AI 构图' }).click()
-    await composer.getByText('自由构图', { exact: true }).first().waitFor()
+    const drawIdea = desk.getByRole('button', { name: '用这份出图' })
+    await drawIdea.waitFor()
+    assert.equal(readFileSync(join(home, 'submitted.txt'), 'utf8'), 'direct\ndirect\ndirect\n')
+    await drawIdea.click()
+    await page.getByText('已使用所选方案出图。', { exact: true }).first().waitFor({ timeout: 15000 })
+    await page.locator('.ni-tail .ni-drawing').last().getByText('月色', { exact: true }).waitFor()
+    await desk.locator('.ni-stage-info').getByText('月色', { exact: true }).waitFor()
+    assert.equal(await desk.getByLabel('画面描述', { exact: true }).inputValue(), '')
+    assert.equal(readFileSync(join(home, 'submitted.txt'), 'utf8'), 'direct\ndirect\ndirect\ndirect\n')
+    const beforeDraft = requests
+    await composer.click()
+    await page.keyboard.insertText('保留我正在写的内容')
+    await page.locator('.ni-tail .ni-drawing').last().getByRole('button', { name: '继续改' }).click()
+    await composer.getByText('沿用这张图', { exact: true }).first().waitFor()
     assert.match(await composer.textContent(), /保留我正在写的内容/)
-    assert.equal(requests, sent, '引用不得误发聊天草稿')
-    assert.ok(!logs.includes(key), '测试令牌不得写入宿主日志')
+    assert.doesNotMatch(await composer.textContent(), /再画一张/)
+    assert.equal(beforeDraft, requests)
     assert.deepEqual(errors, [])
     console.log(
-      'DSH Web verified · preset · pane · composer · nai_read · nai_propose · review · historical links · mock image · nai_look · quotes'
+      'DSH Web verified · empty session · draw · follow-up · download · reload · excerpt · chosen idea · draft protection'
     )
+  } else {
+    await click('打开画台')
+    await page.locator('.nai .ni-desk').first().waitFor()
+    await page.waitForTimeout(650)
+    await page.screenshot({ path: '.lab/' + label + '-desk.png' })
+    console.log('DSH plugin loaded')
+    const desk = page.locator('.nai:visible').last()
+    if (manual) {
+      await desk.getByRole('button', { name: '载入示例' }).click()
+      await desk.locator('.ni-version').filter({ hasText: /^v1$/ }).waitFor()
+      await desk.getByRole('button', { name: /预览并生成/ }).click()
+      await desk.getByText('先连接 NovelAI', { exact: true }).waitFor()
+      await desk.getByText('返回编辑', { exact: true }).click()
+      assert.equal(requests, 0)
+      assert.equal(existsSync(join(home, 'submitted.txt')), false)
+      assert.deepEqual(errors, [])
+      console.log('Manual editing and offline preview OK with an empty DSH model configuration')
+    } else {
+      await desk.getByLabel('创作构想', { exact: true }).fill('山顶的灯塔，柔和夜光')
+      await desk.getByRole('button', { name: '2 个方案' }).click()
+      await desk.getByRole('button', { name: '让 AI 构图' }).click()
+      await desk.getByText('风中的灯塔', { exact: true }).first().waitFor({ timeout: 20000 })
+      await page.locator('.ni-tail').getByText('风中的灯塔', { exact: true }).waitFor()
+      await page.waitForTimeout(350)
+      await desk
+        .locator('.ni-toast button')
+        .first()
+        .click({ timeout: 500 })
+        .catch(() => {})
+      await page.screenshot({ path: '.lab/' + label + '-ideas.png' })
+      await desk.getByRole('button', { name: '对比方案' }).click()
+      await desk.getByRole('button', { name: '返回审阅' }).waitFor()
+      await page.screenshot({ path: '.lab/' + label + '-compare.png' })
+      await desk.getByRole('button', { name: '返回审阅' }).click()
+      await desk
+        .getByRole('button', { name: /采纳 \d+ 项/ })
+        .first()
+        .click()
+      await desk.getByRole('button', { name: /预览并生成/ }).click()
+      await desk.getByText('先连接 NovelAI', { exact: true }).waitFor()
+      await desk.getByText('返回编辑', { exact: true }).click()
+      await page.screenshot({ path: '.lab/' + label + '-result.png' })
+      assert.ok(calls >= 3, 'fixture must receive the full tool loop')
+      await page.locator('.ni-tail').getByText('风中的灯塔', { exact: true }).first().click()
+      await desk.getByText('这份方案已不在待选列表').waitFor()
+      await desk.getByText('查看其他待选方案').click()
+      await desk.getByText('提案后有修改').waitFor()
+      await desk.locator('.ni-nav').getByText('创作', { exact: true }).click()
+      await desk.getByRole('button', { name: '连接 NovelAI', exact: true }).click()
+      await desk.getByLabel('NovelAI API Token', { exact: true }).fill(key)
+      await desk.getByRole('button', { name: '本次会话使用' }).click()
+      await desk.locator('.ni-modal').waitFor({ state: 'detached' })
+      await desk.getByRole('button', { name: /预览并生成/ }).click()
+      await desk.getByRole('button', { name: '确认生成 1 张' }).click()
+      await desk
+        .locator('.ni-stage-info')
+        .getByText(/Seed 100/)
+        .waitFor()
+      assert.equal(readFileSync(join(home, 'submitted.txt'), 'utf8'), 'generate\n')
+      assert.equal(await toggle.getAttribute('aria-checked'), 'false')
+      await toggle.click()
+      await desk.getByRole('button', { name: '直接画 1 张' }).waitFor()
+      const tail = await firstDrawing()
+      await desk
+        .locator('.ni-stage-info')
+        .getByText(/Seed 314159/)
+        .waitFor()
+      assert.equal(readFileSync(join(home, 'submitted.txt'), 'utf8'), 'generate\ndirect\n')
+      await desk
+        .locator('.ni-toast button')
+        .first()
+        .click({ timeout: 700 })
+        .catch(() => {})
+      await page.waitForTimeout(500)
+      await page.screenshot({ path: '.lab/' + label + '-direct.png' })
+      await tail.getByRole('button', { name: '查看成图 星野观测站' }).click()
+      await desk.locator('.ni-modal').getByRole('button', { name: '复用参数' }).waitFor()
+      await page.keyboard.press('Escape')
+      await desk.locator('.ni-modal').waitFor({ state: 'detached' })
+      await toggle.click()
+      await desk.getByRole('button', { name: '直接画 1 张' }).waitFor({ state: 'detached' })
+      await desk.getByRole('button', { name: '从本机导入图片', exact: true }).click()
+      const file = page.waitForEvent('filechooser')
+      await desk.getByRole('button', { name: '从本机导入', exact: true }).click()
+      await (await file).setFiles('assets/midnight.webp')
+      await desk.getByRole('button', { name: 'AI 看图', exact: true }).click({ timeout: 20000 })
+      await desk.getByRole('button', { name: '分享给当前模型' }).click()
+      await page.getByText('已收到分享的图片副本。', { exact: true }).first().waitFor({ timeout: 16000 })
+      assert.ok(vision)
+      const sent = requests
+      await desk.getByRole('button', { name: '查看图像详情' }).click()
+      await desk.getByRole('button', { name: '引用到对话' }).click()
+      await composer.getByText('沿用这张图', { exact: true }).first().waitFor()
+      await composer.fill('保留我正在写的内容')
+      await desk.getByRole('button', { name: '让 AI 构图' }).click()
+      await composer.getByText('自由构图', { exact: true }).first().waitFor()
+      assert.match(await composer.textContent(), /保留我正在写的内容/)
+      assert.equal(requests, sent, '引用不得误发聊天草稿')
+      assert.ok(!logs.includes(key), '测试令牌不得写入宿主日志')
+      assert.deepEqual(errors, [])
+      console.log(
+        'DSH Web verified · preset · pane · composer · nai_read · nai_propose · review · historical links · mock image · nai_generate · deduplication · image card · nai_look · quotes'
+      )
+    }
   }
 } catch (e) {
   if (page) {

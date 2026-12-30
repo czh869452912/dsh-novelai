@@ -240,6 +240,28 @@ export const proposalInput = z.strictObject({
     .max(3)
 })
 export type ProposalInput = z.infer<typeof proposalInput>
+// A direct request uses text and rendering settings only. Matching a gallery
+// item grants access to its recipe, never permission to submit the pixels.
+export const directInput = z.strictObject({
+  base: z.int().nonnegative(),
+  image: id.optional(),
+  idea: id.optional(),
+  changes: recipe
+    .omit({
+      brief: true,
+      source: true,
+      mask: true,
+      references: true,
+      strength: true,
+      noise: true,
+      extraNoiseSeed: true,
+      overlay: true,
+      inpaintStrength: true,
+      samples: true
+    })
+    .partial()
+    .optional()
+})
 export type Candidate = {
   id: string
   base: number
@@ -272,6 +294,7 @@ export function canUpscale(p: Picture) {
 export type JobStatus = 'running' | 'success' | 'partial' | 'failed' | 'unknown'
 export type Job = {
   id: string
+  direct?: boolean
   action: keyof typeof actionLabel
   status: JobStatus
   created: number
@@ -291,6 +314,7 @@ export type StudioState = {
   jobs: Job[]
   uploads: Picture[]
   configured: boolean
+  direct?: boolean
   connection?: 'session' | 'environment' | 'none'
 }
 export type Preview = {
@@ -313,7 +337,9 @@ export type AiReference = {
   body: string
   request: string
   quoteOnly?: boolean
+  prefill?: string
   context?: string
+  direct?: boolean
 }
 export type Balance = {
   active: boolean
@@ -328,15 +354,20 @@ export type Balance = {
   } | null
   fetchedAt: number
 }
-// This is a conservative explanation of Opus coverage, never a price quotation.
-export function opusStatus(account: Balance, preview: Preview) {
-  if (!account.active || account.tier !== 3) return undefined
+type OpusRequest = Pick<Preview, 'action' | 'recipe' | 'width' | 'height' | 'steps' | 'samples'>
+export function opusExceptions(preview: OpusRequest) {
   const reasons: string[] = []
   if (preview.action !== 'generate') reasons.push(actionLabel[preview.action])
   if (preview.recipe.references.length) reasons.push('精确参考')
   if (preview.samples !== 1) reasons.push('多张输出')
   if (preview.width * preview.height > 1024 * 1024) reasons.push('大画幅')
   if ((preview.steps ?? 0) > 28) reasons.push('超过 28 步')
+  return reasons
+}
+// This is a conservative explanation of Opus coverage, never a price quotation.
+export function opusStatus(account: Balance, preview: OpusRequest) {
+  if (!account.active || account.tier !== 3) return undefined
+  const reasons = opusExceptions(preview)
   if (reasons.length) return { warn: true, text: reasons.join('、') + '可能消耗 Anlas，请确认设置。' }
   if (isV5(preview.recipe)) {
     if (!account.usage) return { warn: true, text: '未收到 V5 用量数据，无法确认剩余额度。' }

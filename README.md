@@ -1,8 +1,8 @@
 # NovelAI 画台
 
-DSH Web 插件 · 0.1.1
+DSH Web 插件 · [下载 0.2.0](https://github.com/czh869452912/dsh-novelai/releases/tag/v0.2.0) · [使用示例](docs/WORKFLOWS.md) · [验证记录](https://github.com/czh869452912/dsh-novelai/blob/main/release/VERIFICATION.md)
 
-在 DeepSeek Harness 里写下一个画面，或把一段小说拖到画布上。对话模型能读取当前画稿、按锁定条件提出 1 到 3 个方案。逐项采纳后，预览实际发给 NovelAI 的提示词、底图、种子和张数，由你确认出图。
+在 DeepSeek Harness 的「NovelAI 画台」会话开启 **Opus 直出**，发送“画一张山巅的观星台，木屋里有暖光，天空要有银河”。AI 会写提示词、选参数、请求 NovelAI，并把成图放回对话。点「继续改」可以沿用这张图的实际参数。想先比较构图时，可以让 AI 给出 1 到 3 个方案，逐项采纳后再画。
 
 ![DSH Web 中的 NovelAI 画台](docs/screens/dsh.webp)
 
@@ -10,24 +10,37 @@ DSH Web 插件 · 0.1.1
 
 | 用途 | 入口 |
 | --- | --- |
-| 直接在本机体验完整插件 | 在本项目目录双击 `Start-DSH.cmd`，独立的 DSH Web 会打开浏览器 |
-| 装进已有的 DSH Web | 用下方命令安装 `release` 里的插件包，重启 Web 宿主 |
+| 装进已有的 DSH Web | 从发布页下载插件包，用下方命令安装，重启 Web 宿主 |
+| 从源码体验完整插件 | 按下方开发步骤安装并构建一次，此后在 Windows 双击 `Start-DSH.cmd` 启动独立 DSH Web |
 | 先看界面和编辑流程 | 双击 `Start-Studio.cmd`，独立画台可手动出图，也能演示方案采纳。这里没有接入 DSH 对话模型 |
 
 这两个启动器都从当前项目读取已构建的文件。在新机器上从源码运行时，先按下方的开发步骤安装依赖。关闭启动窗口前，请等待生成结束。启动器使用本机回环地址，默认由系统选择空闲端口。
 
 ### 安装到已有 DSH
 
+下载 [dsh-novelai-0.2.0.tgz](https://github.com/czh869452912/dsh-novelai/releases/download/v0.2.0/dsh-novelai-0.2.0.tgz) 和 [SHA256SUMS](https://github.com/czh869452912/dsh-novelai/releases/download/v0.2.0/SHA256SUMS)，在下载目录中核对 SHA-256 后安装。无需解压。
+
 在装有官方 `@deepseek-ai/dsh` 的终端中执行。插件安装由 DSH 的包管理器解析运行依赖，首次安装需要联网。
 
 ```powershell
-dsh plugin --profile web add "D:\Project\dsh-novelai\release\dsh-novelai-0.1.1.tgz"
+dsh plugin --profile web add (Resolve-Path .\dsh-novelai-0.2.0.tgz).Path
 dsh web
 ```
 
 如已运行 `dsh web`，在添加插件后重启它。手动移除插件可用 `dsh plugin --profile web remove dsh-novelai`。卸载插件不会替你清理画库。兼容范围为 DSH `0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3` 与 `0.4.0-rc.2`。项目以 Node.js 24.22.3 验证。
 
-### 第一张画
+### 直接在对话里画
+
+1. 新建会话，选择 **NovelAI 画台** 预设和支持工具调用的对话模型。已给宿主设置 `NOVELAI_TOKEN` 时，可以直接在输入框旁开启「Opus 直出」。未设置时，点开关会打开连接窗口。令牌只填在画台的连接窗口里。
+2. 发送“画一张雨夜的灯塔，横幅，远处留一艘渔船”。这一条指令就会触发单张生成，无需先采纳方案。也可以在画台里填好「创作构想」后点「直接画 1 张」。
+3. 在对话中点成图看详情，点「下载原图」保存 PNG，或点「继续改」补充“把雨换成雪，保留渔船和机位”。按发送后才会画下一张。已有输入或附件时只插入引用。
+4. 直出只保存成图和参数，不改动手稿。要把条件带回编辑器，在图片详情点「复用参数」。在对话里直接说“再画一张，沿用上一张的种子”也可以。
+
+开关默认关闭，只在当前会话生效。更换令牌或重启宿主后需要重新开启。每次直出前会检查有效的 Opus 订阅，V5 还需有可用额度。限单张文生图、最多 28 步和 1,048,576 像素。AI 不能代开权限、上传底图、执行超分或自动重试。超出范围时可改用手动预览。费用以 NovelAI 实际结算为准。
+
+![对话直出与继续改按钮，使用随附的观星台示例回执](docs/screens/direct.webp)
+
+### 先看方案再出图
 
 1. 在新会话将「标准模式」切换为 **NovelAI 画台**，点「打开画台」。在 DSH 中选择已配置且支持工具调用的对话模型。手工编辑和出图不依赖对话模型。
 2. 在「AI 构图」里输入“雪停后，旅人站在山顶灯塔的门口。保留暖色窗光，给我两个远近不同的视角”。选 2 个方案，点「让 AI 构图」。也可以直接在对话里提出要求。手动体验可先点「载入示例」。
@@ -43,7 +56,7 @@ dsh web
 - `nai_read` 限定在当前会话，可读画稿、锁定字段、待选方案、片段和图片信息，可按图索取和比较生成参数。默认不返回图片像素。
 - `nai_propose` 一次提交 1 到 3 个候选改动，不会覆盖草稿。最多同时保留 12 份待审方案。
 - `nai_look` 只能在你选择图片并确认分享后取图。一次授权限一图、一次读取、10 分钟，新分享会替换旧授权。传入 DSH 的副本去除元数据，最长边 768 像素。副本可随聊天附件保留并再次随上下文发送给模型。
-- AI 工具没有发起生成、放大、获取令牌、采纳或重试请求的权限。每次出图需要人工核对并确认，参考 [NovelAI 图片 API 说明](https://image.novelai.net/docs/)。
+- `nai_generate` 根据当前画稿、点名的待选方案或本会话文生图参数直接出图。需开启直出且由你在当前轮发出明确绘图指令。每条指令最多提交一次，重复调用只返回原记录。普通讨论、定时任务、回放历史和引用资料不能单独触发出图。参见 [NovelAI 图片 API 说明](https://image.novelai.net/docs/)。
 - 直接构图会在空白的 DSH 输入框发送请求。如果已有文字或附件，只插入引用。「继续改」「引用到对话」始终留给你补充要求后再发送。
 
 ## Opus 额度和验证
@@ -87,11 +100,12 @@ npm run dsh
 ```powershell
 npm run verify
 npm run test:dsh
+npm run test:chat
 npm run release
 ```
 
-`verify` 构建并执行单元、存储、协议和 Chrome 界面测试。`test:dsh` 在临时配置中安装插件，使用本地对话模型和模拟图像服务走通 DSH Web 交互。浏览器测试默认使用已安装的 Chrome，可设置 `CHANNEL=msedge`。`release` 生成安装包和 SHA-256 校验文件。自动化测试不需要真实的 API Token，不消耗 Anlas。
+`verify` 构建并执行单元、存储、协议和 Chrome 界面测试。`test:dsh` 在临时配置中安装插件，使用本地对话模型和模拟图像服务走通 DSH Web 交互。`test:chat` 单独验证从空白对话出图、沿用参数、下载、重载和选段直出。浏览器测试默认使用已安装的 Chrome，可设置 `CHANNEL=msedge`。`release` 生成安装包和 SHA-256 校验文件。自动化测试不需要真实的 API Token，不消耗 Anlas。
 
-另已用真实 Opus 账户手动核验订阅及一次 V5 Full 文生图，验证下载、参数恢复、重启后画库读取和余额变化。其他付费操作仅用模拟回执验证。
+0.1.1 曾用真实 Opus 账户手动核验订阅及一次 V5 Full 文生图，验证下载、参数恢复、重启后画库读取和余额变化。0.2.0 的对话直出使用真实 DSH 宿主及本地模拟模型和图片回执验证。
 
 项目结构和请求边界见 [开发说明](docs/DEVELOPMENT.md)。参考工程与示例素材见 [来源说明](NOTICE.md)。此项目为本地第三方插件，与两个参考工程均可独立运行。

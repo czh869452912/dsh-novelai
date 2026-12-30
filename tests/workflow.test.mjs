@@ -10,13 +10,13 @@ import { Studio } from '../dist/server/service.js'
 
 const choice = (changes = { prompt: 'blue' }) => ({ title: '蓝调', reason: '加强蓝色与金色的对比', changes })
 const execution = { agent: { session: { id: 'A' } }, signal: new AbortController().signal }
-test('DSH 只向会话工具开放读和提案，保留分项审阅与锁定', async (t) => {
-  const { db, call, save, calls } = await setup(t)
+test('DSH 会话工具支持直出，提案仍保留分项审阅与锁定', async (t) => {
+  const { db, studio, call, save, calls } = await setup(t)
   await save({}, 0, ['seed'])
-  const tools = agentTools(db)
+  const tools = agentTools(studio)
   assert.deepEqual(
     tools.map((t) => t.name),
-    ['nai_read', 'nai_propose']
+    ['nai_read', 'nai_propose', 'nai_generate']
   )
   const [read, propose] = tools
   const current = JSON.parse(await read.execute({}, execution))

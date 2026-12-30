@@ -891,6 +891,16 @@
 .nai .ni-brief .ni-soft {
   margin-left: auto;
 }
+.nai .ni-direct-panel {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+.nai .ni-direct-panel > small {
+  display: block;
+  margin-top: 7px;
+  font-size: 11px;
+}
 .nai .ni-seg {
   display: inline-flex;
   align-items: center;
@@ -1570,6 +1580,55 @@
   height: 13px;
   opacity: 0.7;
 }
+.ni-dock {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.ni-dock .ni-opus,
+.nai .ni-direct-panel .ni-opus {
+  color: inherit;
+  gap: 5px;
+  font-size: 12px;
+  padding: 5px 7px;
+}
+.nai .ni-direct-panel .ni-opus {
+  border-color: transparent;
+  padding-left: 0;
+}
+.ni-opus i {
+  height: 14px;
+  width: 24px;
+  padding: 2px;
+  border-radius: 10px;
+  box-sizing: border-box;
+  background: color-mix(in srgb, currentColor 32%, transparent);
+}
+.ni-opus i::after {
+  content: '';
+  display: block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: white;
+}
+.ni-opus[aria-checked='true'] i {
+  background: #df500f;
+}
+.ni-opus[aria-checked='true'] i::after {
+  transform: translateX(10px);
+}
+.ni-opus[aria-checked='true'] svg {
+  color: #ed682a;
+  fill: currentColor;
+}
+.ni-dock .ni-opus[aria-checked='true'] {
+  background: rgb(251 105 28 / 9%);
+  border-color: rgb(238 94 23 / 48%);
+}
 .ni-host-call {
   display: flex;
   flex-direction: column;
@@ -1617,6 +1676,51 @@
   display: block;
   font-size: 12px;
   margin-top: 3px;
+}
+.ni-host-call .ni-drawing {
+  max-width: 460px;
+  box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 9px;
+  overflow: hidden;
+}
+.ni-host-call .ni-drawing-cover {
+  background-color: color-mix(in srgb, currentColor 5%, transparent);
+  background-image: radial-gradient(
+    color-mix(in srgb, currentColor 10%, transparent) 0.75px,
+    transparent 0.9px
+  );
+  background-size: 13px 13px;
+  width: 100%;
+  display: flex;
+  padding: 12px;
+  min-height: 130px;
+  cursor: zoom-in;
+}
+.ni-drawing-cover img {
+  object-fit: contain;
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 3px;
+  box-shadow: 0 3px 12px #0002;
+}
+.ni-drawing-caption {
+  padding: 10px 14px 7px;
+  overflow-wrap: anywhere;
+}
+.ni-drawing-caption > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px -7px 0;
+}
+.ni-host-call .ni-drawing-caption button {
+  border-radius: 4px;
+  font-size: 12px;
+}
+.ni-drawing-caption button:first-child svg {
+  color: #f36224;
 }
 @container nai (max-width:1060px) {
   .nai .ni-work {

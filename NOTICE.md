@@ -1,18 +1,18 @@
 # 来源说明
 
-本插件供当前项目本地使用，包名为 `dsh-novelai`，未发布到软件仓库。NovelAI、DeepSeek Harness 及相关名称归各自权利人所有。
+本项目为第三方 DSH 插件，包名为 `dsh-novelai`，通过 [GitHub Releases](https://github.com/czh869452912/dsh-novelai/releases) 分发。NovelAI、DeepSeek Harness 及相关名称归各自权利人所有。
 
 ## 参考工程
 
-- 本机的 `Novel-Cli/dsh-world-engine` 提供了 DSH Web 插件接入、对话引用、纸色和夜间界面的设计参考。项目自带的 MIT 授权文本附后。
-- 本机的 `autodl_minimax_h3` 提供了图片请求字段、正负提示词预设、输入约束、图像处理及交互参考。涉及 `mobile/src/creative/novelAiProtocol.ts`、`novelAiPresets.ts`、`novelAiUsage.ts`、`novelAiUpscale.ts`、`novelAiMetadata.ts` 和相关测试。
-- 下列观星台示例取自 H3 测试资料，经过重新编码、清除元数据后嵌入插件。它们供本地演示使用，保留原有权利归属。公开分发前应确认参考工程与素材的授权范围，或替换为获准分发的素材。当前项目没有为这些素材附加新的授权。
+- [dsh-world-engine](https://github.com/czh869452912/dsh-world-engine) 提供了 DSH Web 插件接入、对话引用、纸色和夜间界面的设计参考。项目自带的 MIT 授权文本附后。
+- [autodl_minimax_h3](https://github.com/czh869452912/autodl_minimax_h3/tree/d6206de9047bb1d5fe4ecf7649adc65e17d4d7d9) 提供了图片请求字段、正负提示词预设、输入约束、图像处理及交互参考。涉及 `mobile/src/creative/novelAiProtocol.ts`、`novelAiPresets.ts`、`novelAiUsage.ts`、`novelAiUpscale.ts`、`novelAiMetadata.ts` 和相关测试。
+- 下列观星台示例取自同一账号的 H3 测试资料，经过重新编码、清除元数据后用于画台演示和离线测试。保留原有权利归属，本项目未为这些素材附加新的许可。
 
 | 本项目文件 | H3 原文件 |
 | --- | --- |
-| `assets/station.webp` | `docs/evidence/2026-10-24-novelai-v5-full/full-medium.webp` |
-| `assets/midnight.webp` | `docs/evidence/2026-10-24-novelai-v5-full/full-high.webp` |
-| `assets/valley.webp` | `docs/fixtures/novelai/v5-curated-observatory.webp` |
+| `assets/station.webp` | [full-medium.webp](https://github.com/czh869452912/autodl_minimax_h3/blob/8c611d8b7103bc79731ca967626cc70c2aa999cf/docs/evidence/2026-10-24-novelai-v5-full/full-medium.webp) |
+| `assets/midnight.webp` | [full-high.webp](https://github.com/czh869452912/autodl_minimax_h3/blob/8c611d8b7103bc79731ca967626cc70c2aa999cf/docs/evidence/2026-10-24-novelai-v5-full/full-high.webp) |
+| `assets/valley.webp` | [v5-curated-observatory.webp](https://github.com/czh869452912/autodl_minimax_h3/blob/a32400476fc42bcf1f46a18b985057fff83c7657/docs/fixtures/novelai/v5-curated-observatory.webp) |
 
 界面截图由本地隔离测试生成，DSH 中的 Test 为本地模拟对话模型。图标使用 Lucide，浏览器代码包含 Zod。React 由 DSH 提供，源码版独立预览额外打包 React 和 React DOM。服务端运行依赖保留各自包内的许可证。
 

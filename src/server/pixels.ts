@@ -105,8 +105,8 @@ export function resize(original: Pixels, width: number, height: number, cover = 
 export function encode(pixels: Pixels) {
   return PNG.sync.write(pixels as PNG, { deflateLevel: 4 })
 }
-export function thumbnail(image: Pixels) {
-  const scale = Math.min(1, 256 / Math.max(image.width, image.height))
+export function thumbnail(image: Pixels, maxEdge = 256) {
+  const scale = Math.min(1, maxEdge / Math.max(image.width, image.height))
   return encode(
     resize(image, Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)))
   )

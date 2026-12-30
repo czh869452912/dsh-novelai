@@ -118,6 +118,7 @@ export function App({ session }: { session: Session }) {
   const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const first = useRef(true)
   const seenIdeas = useRef<string>('')
+  const seenJob = useRef<string>('')
   const api = session.host.rpc
   function note(message: string) {
     clearTimeout(pending.current)
@@ -141,6 +142,7 @@ export function App({ session }: { session: Session }) {
     openTab(tab)
   }
   function close() {
+    if (focus?.kind === 'image' || focus?.kind === 'connection') session.clearFocus()
     open(null)
   }
   function view(p: Picture) {
@@ -150,25 +152,23 @@ export function App({ session }: { session: Session }) {
   }
   useEffect(() => () => clearTimeout(pending.current), [])
   useEffect(() => {
-    if (focus) {
-      navigate('ideas')
-      expand(false)
-    }
-  }, [focus])
-  useEffect(() => {
     if (!state) return
+    const latest = state.jobs[0]
     if (first.current) {
       choosePic(state.jobs.flatMap((j) => j.images)[0])
-      if (state.jobs[0]?.status === 'running') follow(state.jobs[0].id)
+      if (latest?.status === 'running') follow(latest.id)
       first.current = false
+    } else if (latest?.direct && latest.id !== seenJob.current && !modal) {
+      follow(latest.id)
     }
+    seenJob.current = latest?.id ?? ''
     const job = jobID ? state.jobs.find((v) => v.id === jobID) : undefined
     if (job && job.status !== 'running') {
       follow('')
-      if (job.images[0]) {
+      if (job.images[0] && !modal) {
         choosePic(job.images[0])
-        note(job.message || '图片已保存到画库')
-      } else note(job.message)
+        note(job.message || (job.direct ? 'AI 成图已入库，画稿未改动' : '图片已保存到画库'))
+      } else if (job.message) note(job.message)
     }
     const next = state.proposals[0]?.id ?? ''
     if (waiting && next && next !== seenIdeas.current) {
@@ -177,6 +177,16 @@ export function App({ session }: { session: Session }) {
     }
     seenIdeas.current = next
   }, [state?.stamp, jobID])
+  useEffect(() => {
+    if (!focus || !state) return
+    expand(false)
+    if (focus.kind === 'image') view(focus.picture)
+    if (focus.kind === 'connection') open('connection')
+    if (focus.kind === 'idea') {
+      open(null)
+      navigate('ideas')
+    }
+  }, [focus, !!state])
   useEffect(() => {
     if (!waiting) return
     const timer = setTimeout(() => setWaiting(false), 90000)
@@ -256,7 +266,15 @@ export function App({ session }: { session: Session }) {
     run(async () => {
       await session.flush()
       const latest = session.snapshot().data!
-      const request = '画稿 v' + latest.rev + ' · ' + ref.label + '\n' + ref.request
+      if (ref.direct && !latest.direct) throw Error('请先开启 Opus 直出')
+      const request =
+        (ref.direct ? '直接出图 · 1 张 · ' : '') +
+        '画稿 v' +
+        latest.rev +
+        ' · ' +
+        ref.label +
+        '\n' +
+        ref.request
       if (!session.host.ask) {
         const text = [
           ref.request,
@@ -273,7 +291,11 @@ export function App({ session }: { session: Session }) {
         return
       }
       const result = session.host.ask({ ...ref, request })
-      if (result === 'sent') {
+      if (result === 'sent' && ref.direct) {
+        setWaiting(false)
+        goto('draw')
+        note('已交给 AI，成图会显示在对话和画库')
+      } else if (result === 'sent') {
         setWaiting(true)
         note('已交给 DSH，方案会出现在「方案」中')
       } else note('已插入对话，确认内容后发送')
@@ -511,7 +533,7 @@ export function App({ session }: { session: Session }) {
               </footer>
             </div>
           ) : page === 'ideas' ? (
-            <Ideas focus={focus} />
+            <Ideas focus={focus?.kind === 'idea' ? focus : undefined} />
           ) : (
             <Gallery />
           )}
@@ -576,6 +598,14 @@ export function App({ session }: { session: Session }) {
             <div className="ni-stack">
               <h3>从一个瞬间开始</h3>
               <p>
+                连接 NovelAI 后，在输入框旁开启「Opus 直出」，发送“画一张雨中的灯塔”。AI
+                会直接生成一张并保存到画库，不覆盖当前画稿。说“再画一张，把雨换成雪”即可接着画。
+              </p>
+              <p>
+                直出只在本会话有效，切换凭据或重启宿主后关闭。每条明确指令最多一张，限 28 步、1,048,576
+                像素内的文生图。会检查 Opus 额度，费用以 NovelAI 实际结算为准。
+              </p>
+              <p>
                 在 DSH 选择「NovelAI 画台」预设。直接对话，或在「AI
                 构图」中写下想法。点小锁可保留角色、种子等条件，收到方案后勾选想采纳的修改。
               </p>
@@ -589,7 +619,8 @@ export function App({ session }: { session: Session }) {
               <p>
                 画稿和图片按会话保存在宿主本机。AI 默认只读取文字与生成参数。主动使用「AI
                 看图」时，指定图片的缩略副本可作为 DSH
-                附件发给对话模型。确认生成、放大、查标签或验证令牌与余额时会向 NovelAI 发送相应数据。
+                附件发给对话模型。对话直出、确认生成、放大、查标签或验证令牌与余额时会向 NovelAI
+                发送相应数据。
               </p>
               <p>
                 三张示例来自 H3 项目的 NovelAI 测试素材，不计入本会话生成记录。相同设置不保证重现相同画面。

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "NovelAI 画台",
-    "description": "在 DSH 对话中构图、挑选 AI 方案，亲自确认生图、局部重绘与放大。"
+    "description": "在 DSH 对话中用 Opus 直接画图，沿用成图继续改，也能先审阅方案、局部重绘和放大。"
   }
 }

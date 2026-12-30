@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import { medium, type Fragment, type Group } from '../core/recipe.js'
 import { qualityNames, undesiredNames } from '../core/protocol.js'
-import { GroupTitle, IconButton, ModalBox, Select, useDesk } from './ui.js'
+import { DirectSwitch, GroupTitle, IconButton, ModalBox, Select, useDesk } from './ui.js'
 
 const starter = [
   'cinematic lighting',
@@ -356,7 +356,7 @@ export function PromptPanel({
   count: number
   setCount: (v: number) => void
 }) {
-  const { d, change, ask, modal, session, state } = useDesk()
+  const { d, change, ask, modal, session, state, run, busy, note } = useDesk()
   const [open, setOpen] = useState(true)
   const compare = direction === 'compare'
   const effectiveCount = compare ? Math.max(2, count) : count
@@ -365,7 +365,9 @@ export function PromptPanel({
     excerpt: '粘贴一段小说或对话，也可以把选中的文字拖到画布上…',
     compare: '只改一项，例如同一场景分别尝试清晨和黄昏光线…'
   }
-  const request = () => {
+  const missing = !d.brief.trim() && (direction === 'excerpt' || (!d.prompt.trim() && !d.characters.length))
+  const media = !!(d.source || d.mask || d.references.length)
+  const request = (direct = false) => {
     const brief = d.brief.trim(),
       number = ['', '一', '两', '三'][effectiveCount]
     let request = brief ? '构想为「' + brief + '」。' : '请根据已有画面优化灯光、构图和动作。'
@@ -384,13 +386,16 @@ export function PromptPanel({
         request += state.locks.includes('seed')
           ? '保留随机种子，注明画面可能还会有随机差异。'
           : '为每份方案建议同一个固定种子 ' + crypto.getRandomValues(new Uint32Array(1))[0] + '。'
+    } else if (direct) {
+      request += '请保留锁定条件，完成构图后直接生成一张文生图。'
     } else
       request +=
         '请基于当前画稿提交' + number + '份' + (effectiveCount > 1 ? '视角或光线不同的' : '') + '构图方案。'
     ask({
       label: directions[direction],
       body: brief.slice(0, 120) || d.title || d.prompt.slice(0, 120) || '当前画稿',
-      request: request + '保留锁定条件。'
+      direct,
+      request: direct ? request : request + '保留锁定条件。'
     })
   }
   return (
@@ -433,17 +438,46 @@ export function PromptPanel({
             />
             <div className="ni-between ni-wrap">
               <Select label="构图方式" options={directions} value={direction} onChange={setDirection} />
-              <button
-                className="ni-soft"
-                disabled={
-                  !d.brief.trim() && (direction === 'excerpt' || (!d.prompt.trim() && !d.characters.length))
-                }
-                onClick={request}
-              >
+              <button className="ni-soft" disabled={missing} onClick={() => request()}>
                 {session.host.ask ? '让 AI 构图' : '复制构图请求'}
                 <ArrowUpRight />
               </button>
             </div>
+            {session.host.ask && !compare && (
+              <div className="ni-direct-panel">
+                <div className="ni-between ni-wrap">
+                  <DirectSwitch
+                    enabled={state.direct}
+                    disabled={busy}
+                    onClick={() => {
+                      if (!state.configured) return modal('connection')
+                      run(async () => {
+                        await session.mutate({ op: 'direct', enabled: !state.direct })
+                        note(state.direct ? '已关闭对话直出' : '直出已开启，可说“画一张雨夜灯塔”')
+                      })
+                    }}
+                  />
+                  {state.direct ? (
+                    <button
+                      className="ni-primary"
+                      disabled={missing || busy || media || state.jobs.some((j) => j.status === 'running')}
+                      onClick={() => request(true)}
+                    >
+                      <WandSparkles /> 直接画 1 张
+                    </button>
+                  ) : (
+                    <small>对话出图</small>
+                  )}
+                </div>
+                {state.direct && (
+                  <small>
+                    {media
+                      ? '带图的画稿请用下方「预览并生成」'
+                      : '本会话 · 文生图 ≤ 28 步 · 结算以 NovelAI 为准'}
+                  </small>
+                )}
+              </div>
+            )}
           </>
         )}
       </section>

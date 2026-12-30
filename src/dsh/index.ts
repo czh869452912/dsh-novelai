@@ -55,7 +55,7 @@ export async function apply(ctx: Context, config: { host?: boolean } = {}) {
   }
   ctx.inject(['novelaiLibrary'], (ctx) => {
     const studio = ctx.novelaiLibrary.studio
-    for (const tool of agentTools(studio.db)) ctx.tools.register(tool)
+    for (const tool of agentTools(studio)) ctx.tools.register(tool)
     ctx.inject(['attachments', 'llm'], (ctx) => ctx.tools.register(visionTool(ctx, studio)))
   })
 }

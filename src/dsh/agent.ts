@@ -2,7 +2,8 @@ import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { z } from 'zod'
 import { diff, fieldNames, id, issues, lockedKeys, models, samplers, schedules } from '../core/recipe.js'
 import type { Library } from '../server/library.js'
-import { publicError } from '../server/service.js'
+import { publicError, type Studio } from '../server/service.js'
+import { liveDrawingRequest } from './request.js'
 
 const read = z.strictObject({
   image: id.optional(),
@@ -73,7 +74,7 @@ const integer = { type: 'integer' } as const
 const boolean = { type: 'boolean' } as const
 const nullableId = { oneOf: [string, { type: 'null' }] } as const
 const nullableSeed = { oneOf: [integer, { type: 'null' }] } as const
-const changes = {
+const drawing = {
   title: string,
   prompt: string,
   negative: string,
@@ -106,10 +107,13 @@ const changes = {
   steps: integer,
   guidance: numeric,
   rescale: numeric,
-  samples: integer,
   seed: nullableSeed,
   sampler: { ...string, enum: Object.keys(samplers) },
-  schedule: { ...string, enum: schedules },
+  schedule: { ...string, enum: schedules }
+} as const
+const changes = {
+  ...drawing,
+  samples: integer,
   source: nullableId,
   mask: nullableId,
   strength: numeric,
@@ -132,15 +136,17 @@ const changes = {
   }
 } as const
 
-export function agentTools(db: Library) {
-  function run(exec: ToolRunContext, operation: (sid: string) => unknown) {
+export function agentTools(studio: Studio) {
+  const db = studio.db
+  async function run(exec: ToolRunContext, operation: (sid: string) => unknown) {
     exec.signal.throwIfAborted()
     const sid = exec.agent?.session.id
     if (!sid) throw Error('请在 NovelAI 画台会话中使用')
     try {
       db.ensure(sid)
-      return JSON.stringify(operation(sid))
+      return JSON.stringify(await operation(sid))
     } catch (e) {
+      exec.signal.throwIfAborted()
       throw Error(publicError(e))
     }
   }
@@ -148,7 +154,7 @@ export function agentTools(db: Library) {
     defineTool({
       name: 'nai_read',
       description:
-        '从当前会话读取画稿 base、锁定字段、待采纳方案和最近图片。image 读指定图片生成条件，compare 比较它和另一张图（省略 image 时与草稿比较）。idea 查看单个提案。仅返回文字和参数。',
+        '从当前会话读取画稿 base、锁定字段、待采纳方案、最近图片和本轮直出权限 direct。image 读指定图片生成条件，compare 比较它和另一张图（省略 image 时与草稿比较）。idea 查看单个提案。仅返回文字和参数。',
       parameters: {
         image: string,
         compare: string,
@@ -158,7 +164,10 @@ export function agentTools(db: Library) {
       },
       output,
       async execute(args, exec) {
-        return run(exec, (sid) => readForAgent(db, sid, args))
+        return run(exec, async (sid) => ({
+          ...readForAgent(db, sid, args),
+          direct: studio.directStatus(sid, await liveDrawingRequest(exec))
+        }))
       }
     }),
     defineTool({
@@ -184,6 +193,23 @@ export function agentTools(db: Library) {
       output,
       async execute(args, exec) {
         return run(exec, (sid) => db.propose(sid, args))
+      }
+    }),
+    defineTool({
+      name: 'nai_generate',
+      description:
+        '实际调用 NovelAI 出一张图并保存到画库，可能消耗额度。仅在作者本轮明确要求立即出图且 nai_read 返回 direct.allowed=true 时调用一次。默认以当前画稿为起点，可选沿用一张图的参数或一份待选方案。changes 只填未锁定的变更，可直接写英文提示词和角色。最多 1,048,576 像素、28 步，仅文生图。返回实际成图信息，不含像素。禁止自动重试。',
+      parameters: {
+        base: { ...integer, required: true, description: 'nai_read 返回的当前画稿版本' },
+        image: { ...string, description: '沿用本会话中指定文生图的参数和实际种子，与 idea 二选一' },
+        idea: { ...string, description: '使用本会话当前版本的待选方案 ID，与 image 二选一' },
+        changes: { type: 'object', additionalProperties: false, properties: drawing }
+      },
+      output,
+      async execute(args, exec) {
+        return run(exec, (sid) =>
+          studio.generateDirect(sid, args, exec.signal, () => liveDrawingRequest(exec))
+        )
       }
     })
   ]

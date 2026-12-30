@@ -50,7 +50,15 @@ export function Stage({
     <section className={'ni-stage' + (expanded ? ' ni-expanded' : '')} aria-label="画面预览">
       <div className="ni-stage-bar ni-between">
         <div className="ni-row ni-tight">
-          <b>{usingSample ? '示例预览' : picture.kind === 'upload' ? '导入原图' : '生成结果'}</b>
+          <b>
+            {usingSample
+              ? '示例预览'
+              : picture.kind === 'upload'
+                ? '导入原图'
+                : job?.direct
+                  ? 'AI 直出'
+                  : '生成结果'}
+          </b>
           <small className="ni-mono">
             {picture?.width ?? 832} × {picture?.height ?? 1216}
           </small>

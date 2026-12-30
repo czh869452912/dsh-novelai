@@ -18,13 +18,15 @@ for (const file of [
   'dist/client.js',
   'dist/dsh/contract.js',
   'dist/dsh/index.js',
+  'dist/dsh/request.js',
   'dist/server/service.js',
   'assets/icon.png',
   'locale/zh.json',
   'cordis.patch.yml',
   'README.md',
   'NOTICE.md',
-  'docs/screens/dsh.webp'
+  'docs/screens/dsh.webp',
+  'docs/screens/direct.webp'
 ]) {
   if (!included.includes(file)) throw Error('安装包缺少 ' + file)
 }
