@@ -1,0 +1,524 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { z } from 'zod'
+import {
+  diff,
+  emptyRecipe,
+  fieldNames,
+  issues,
+  lockedKeys,
+  mediaIds,
+  proposalInput,
+  recipe,
+  type Candidate,
+  type Field,
+  type Fragment,
+  type Group,
+  type Job,
+  type Picture,
+  type Recipe,
+  type StudioState
+} from '../core/recipe.js'
+import { encode, makeMask, MB, readPng, thumbnail } from './pixels.js'
+import type { ResultImage } from './transport.js'
+
+export const sessionId = z
+  .string()
+  .min(1)
+  .max(256)
+  .regex(/^[^\x00-\x1f]+$/)
+export const uuid = () => randomUUID().replaceAll('-', '')
+const conflict = '草稿已在另一处更新，请先重新载入并核对修改'
+const pictureFields = 'id,name,width,height,kind,seed,created,star,job'
+type Row = { rev: number; stamp: number; draft: string; locks: string }
+type RawJob = Omit<Job, 'recipe' | 'images' | 'recoverable'> & { recipe: string; recoverable: number }
+type RawPicture = Omit<Picture, 'star'> & { star: number }
+const picture = (row: RawPicture): Picture => ({ ...row, star: !!row.star })
+const readRecipe = (s: string): Recipe => recipe.parse(JSON.parse(s))
+const limitBytes = (v: unknown, n: number) => {
+  if (Buffer.byteLength(JSON.stringify(v)) > n) throw Error('草稿内容太长，请精简后再试')
+}
+
+export class Library {
+  private db: DatabaseSync
+  constructor(file: string) {
+    if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+    this.db = new DatabaseSync(file)
+    this.db.exec(
+      'PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;'
+    )
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS desks(
+        sid TEXT PRIMARY KEY, rev INTEGER NOT NULL DEFAULT 0, stamp INTEGER NOT NULL DEFAULT 0,
+        draft TEXT NOT NULL, locks TEXT NOT NULL DEFAULT '[]'
+      );
+      CREATE TABLE IF NOT EXISTS snapshots(
+        sid TEXT NOT NULL REFERENCES desks, rev INTEGER NOT NULL, created INTEGER NOT NULL,
+        label TEXT NOT NULL, draft TEXT NOT NULL, PRIMARY KEY(sid,rev)
+      );
+      CREATE TABLE IF NOT EXISTS ideas(
+        sid TEXT NOT NULL REFERENCES desks, id TEXT PRIMARY KEY, base INTEGER NOT NULL,
+        title TEXT NOT NULL, reason TEXT NOT NULL, created INTEGER NOT NULL, original TEXT NOT NULL, draft TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending'
+      );
+      CREATE INDEX IF NOT EXISTS ideas_pending ON ideas(sid,status,created);
+      CREATE TABLE IF NOT EXISTS snippets(
+        sid TEXT NOT NULL REFERENCES desks, id TEXT PRIMARY KEY, name TEXT NOT NULL,
+        text TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(sid,name)
+      );
+      CREATE TABLE IF NOT EXISTS jobs(
+        sid TEXT NOT NULL REFERENCES desks, id TEXT PRIMARY KEY, created INTEGER NOT NULL, action TEXT NOT NULL,
+        status TEXT NOT NULL, recipe TEXT NOT NULL, message TEXT NOT NULL DEFAULT '', receipt BLOB, acknowledged INTEGER DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS jobs_by_session ON jobs(sid,created);
+      CREATE UNIQUE INDEX IF NOT EXISTS serial_requests ON jobs(status) WHERE status='running';
+      CREATE TABLE IF NOT EXISTS pictures(
+        sid TEXT NOT NULL REFERENCES desks, id TEXT PRIMARY KEY, name TEXT NOT NULL, width INTEGER NOT NULL,
+        height INTEGER NOT NULL, kind TEXT NOT NULL, seed INTEGER, created INTEGER NOT NULL, star INTEGER NOT NULL DEFAULT 0,
+        job TEXT REFERENCES jobs, raw BLOB NOT NULL, thumb BLOB NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS pictures_by_session ON pictures(sid,created);
+      CREATE INDEX IF NOT EXISTS pictures_by_job ON pictures(sid,job)
+    `)
+  }
+  close() {
+    this.db.close()
+  }
+  private all<T>(query: string, ...args: SQLInputValue[]) {
+    return this.db.prepare(query).all(...args) as T[]
+  }
+  private one<T>(query: string, ...args: SQLInputValue[]) {
+    return this.db.prepare(query).get(...args) as T | undefined
+  }
+  private run(query: string, ...args: SQLInputValue[]) {
+    return this.db.prepare(query).run(...args).changes
+  }
+  private atomic<T>(fn: () => T) {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = fn()
+      this.db.exec('COMMIT')
+      return result
+    } catch (e) {
+      this.db.exec('ROLLBACK')
+      throw e
+    }
+  }
+  ensure(sid: string) {
+    sessionId.parse(sid)
+    this.run('INSERT OR IGNORE INTO desks(sid,draft) VALUES(?,?)', sid, JSON.stringify(emptyRecipe()))
+  }
+  desk(sid: string, rev?: number) {
+    const row = this.one<Row>('SELECT * FROM desks WHERE sid=?', sid)
+    if (!row) throw Error('会话不存在，请重新打开画台')
+    if (rev !== undefined && rev !== row.rev) throw Error(conflict)
+    return {
+      rev: row.rev,
+      stamp: row.stamp,
+      draft: readRecipe(row.draft),
+      locks: JSON.parse(row.locks) as Group[]
+    }
+  }
+  private bump(sid: string) {
+    this.run('UPDATE desks SET stamp=stamp+1 WHERE sid=?', sid)
+  }
+  stamp(sid: string) {
+    return this.one<{ stamp: number }>('SELECT stamp FROM desks WHERE sid=?', sid)?.stamp ?? -1
+  }
+  private validateSources(sid: string, d: Recipe) {
+    for (const key of mediaIds(d)) {
+      const p = this.picture(sid, key)
+      if (
+        (key === d.mask) !== (p.kind === 'mask') ||
+        (key === d.mask && (key === d.source || d.references.some((r) => r.image === key)))
+      )
+        throw Error('底图、蒙版或参考图用途不匹配')
+    }
+  }
+  private record(sid: string, d: Recipe, locks: Group[], rev: number, label: string) {
+    limitBytes(d, 128 * 1024)
+    this.validateSources(sid, d)
+    const json = JSON.stringify(d)
+    if (
+      !this.run(
+        'UPDATE desks SET draft=?,locks=?,rev=rev+1,stamp=stamp+1 WHERE sid=? AND rev=?',
+        json,
+        JSON.stringify(locks),
+        sid,
+        rev
+      )
+    )
+      throw Error(conflict)
+    this.run(
+      'INSERT INTO snapshots(sid,rev,created,label,draft) VALUES(?,?,?,?,?)',
+      sid,
+      rev + 1,
+      Date.now(),
+      label,
+      json
+    )
+    this.run('DELETE FROM snapshots WHERE sid=? AND rev<=?', sid, rev + 1 - 80)
+  }
+  reset(sid: string, rev: number) {
+    this.atomic(() => {
+      this.desk(sid, rev)
+      this.record(sid, emptyRecipe(), [], rev, '新画稿')
+      this.run("UPDATE ideas SET status='dismissed' WHERE sid=? AND status='pending'", sid)
+    })
+  }
+  save(sid: string, rev: number, draft: Recipe, locks: Group[], label = '手动编辑') {
+    this.atomic(() => {
+      const now = this.desk(sid, rev)
+      if (!diff(now.draft, draft).length && JSON.stringify(now.locks) === JSON.stringify(locks)) return
+      this.record(sid, draft, locks, rev, label)
+    })
+  }
+  versions(sid: string) {
+    return this.all<{ rev: number; created: number; label: string; title: string }>(
+      "SELECT rev,created,label,json_extract(draft,'$.title') AS title FROM snapshots WHERE sid=? ORDER BY rev DESC",
+      sid
+    )
+  }
+  version(sid: string, rev: number) {
+    const row = this.one<{ draft: string }>('SELECT draft FROM snapshots WHERE sid=? AND rev=?', sid, rev)
+    if (!row) throw Error('未找到该版本')
+    return readRecipe(row.draft)
+  }
+  ideas(sid: string, id?: string): Candidate[] {
+    return this.all<{
+      id: string
+      base: number
+      title: string
+      reason: string
+      created: number
+      original: string
+      draft: string
+    }>(
+      "SELECT * FROM ideas WHERE sid=? AND status='pending'" +
+        (id ? ' AND id=?' : '') +
+        ' ORDER BY created DESC, rowid ASC LIMIT 12',
+      sid,
+      ...(id ? [id] : [])
+    ).map(({ id, base, title, reason, created, original, draft }) => ({
+      id,
+      base,
+      title,
+      reason,
+      created,
+      before: readRecipe(original),
+      after: readRecipe(draft)
+    }))
+  }
+  propose(sid: string, input: unknown) {
+    const { base, variants } = proposalInput.parse(input)
+    return this.atomic(() => {
+      const { draft, locks } = this.desk(sid, base)
+      const protectedFields = lockedKeys(locks)
+      const count = this.one<{ n: number }>(
+        "SELECT count(*) AS n FROM ideas WHERE sid=? AND status='pending'",
+        sid
+      )!.n
+      if (count + variants.length > 12) throw Error('待选方案上限为 12 个，请先在画台采纳或移除部分方案')
+      const created = Date.now()
+      const ideas = variants.map(({ title, reason, changes }) => {
+        const next = recipe.parse({ ...draft, ...changes })
+        const changed = diff(draft, next)
+        if (!changed.length) throw Error('没有修改内容，请仅提交有变化的字段')
+        const locked = changed.filter((k) => protectedFields.has(k))
+        if (locked.length)
+          throw Error('不可修改作者锁定的字段 · ' + locked.map((k) => fieldNames[k]).join('、'))
+        if (next.mask && next.source !== draft.source && next.mask === draft.mask)
+          throw Error('更换底图后请解除原蒙版')
+        this.validateSources(sid, next)
+        limitBytes(next, 128 * 1024)
+        const errors = issues(next)
+        if (errors.length) throw Error(errors.map((v) => v.message).join('。'))
+        const id = uuid()
+        this.run(
+          'INSERT INTO ideas(sid,id,base,title,reason,created,original,draft) VALUES(?,?,?,?,?,?,?,?)',
+          sid,
+          id,
+          base,
+          title,
+          reason,
+          created,
+          JSON.stringify(draft),
+          JSON.stringify(next)
+        )
+        return { id, title, reason, changed }
+      })
+      this.bump(sid)
+      return { base, ideas }
+    })
+  }
+  review(sid: string, rev: number, id: string, keys: Field[] | null) {
+    this.atomic(() => {
+      const item = this.ideas(sid, id)[0]
+      if (!item) throw Error('方案已处理或不属于当前会话')
+      if (keys) {
+        const { draft, locks } = this.desk(sid, rev)
+        const protect = lockedKeys(locks)
+        const allowed = diff(item.before, item.after)
+        const edited = diff(item.before, draft)
+        const patch: Partial<Recipe> = {}
+        if (!keys.length) throw Error('请选择要采纳的修改')
+        for (const k of keys) {
+          if (!allowed.includes(k) || protect.has(k)) throw Error('此项未变更或已锁定，请重新核对')
+          if (edited.includes(k)) throw Error(fieldNames[k] + ' 已在提案后修改，请让 AI 按最新草稿调整')
+          Object.assign(patch, { [k]: item.after[k] })
+        }
+        const next = recipe.parse({ ...draft, ...patch })
+        if (next.mask && draft.source !== next.source && draft.mask === next.mask)
+          throw Error('更换底图时请同时解除原蒙版')
+        if (next.mask && draft.source !== item.before.source && next.source !== item.after.source)
+          throw Error('底图已改变，请重新核对蒙版')
+        const error = issues(next)[0]
+        if (error) throw Error(error.message)
+        this.record(sid, next, locks, rev, '采纳 · ' + item.title)
+      } else this.bump(sid)
+      this.run('UPDATE ideas SET status=? WHERE sid=? AND id=?', keys ? 'accepted' : 'dismissed', sid, id)
+    })
+  }
+  snippets(sid: string) {
+    return this.all<Fragment>('SELECT id,name,text FROM snippets WHERE sid=? ORDER BY created DESC', sid)
+  }
+  snippet(sid: string, command: { id?: string; name?: string; text?: string }) {
+    this.atomic(() => {
+      if (command.name && command.text) {
+        const all = this.snippets(sid)
+        if (all.length >= 60 && !command.id) throw Error('本会话可保存 60 个片段')
+        if (all.some((s) => s.name === command.name && s.id !== command.id)) throw Error('已有同名片段')
+        if (command.id) {
+          if (
+            !this.run(
+              'UPDATE snippets SET name=?,text=? WHERE sid=? AND id=?',
+              command.name,
+              command.text,
+              sid,
+              command.id
+            )
+          )
+            throw Error('片段不存在')
+        } else
+          this.run(
+            'INSERT INTO snippets VALUES(?,?,?,?,?)',
+            sid,
+            uuid(),
+            command.name,
+            command.text,
+            Date.now()
+          )
+      } else if (command.id) this.run('DELETE FROM snippets WHERE sid=? AND id=?', sid, command.id)
+      this.bump(sid)
+    })
+  }
+  picture(sid: string, id: string) {
+    const p = this.one<RawPicture>('SELECT ' + pictureFields + ' FROM pictures WHERE sid=? AND id=?', sid, id)
+    if (!p) throw Error('在本会话找不到这张图片')
+    return picture(p)
+  }
+  bytes(sid: string, id: string, thumb = false) {
+    const row = this.one<{ data: Uint8Array }>(
+      'SELECT ' + (thumb ? 'thumb' : 'raw') + ' AS data FROM pictures WHERE sid=? AND id=?',
+      sid,
+      id
+    )
+    if (!row) throw Error('无法读取这张图，请重新选择')
+    return Buffer.from(row.data)
+  }
+  star(sid: string, id: string, star: boolean) {
+    this.atomic(() => {
+      this.run('UPDATE pictures SET star=? WHERE sid=? AND id=?', star ? 1 : 0, sid, id)
+      this.bump(sid)
+    })
+  }
+  private putPicture(sid: string, pic: Picture, bytes: Buffer, thumb: Buffer) {
+    this.run(
+      'INSERT INTO pictures(sid,' + pictureFields + ',raw,thumb) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+      sid,
+      pic.id,
+      pic.name,
+      pic.width,
+      pic.height,
+      pic.kind,
+      pic.seed,
+      pic.created,
+      pic.star ? 1 : 0,
+      pic.job,
+      bytes,
+      thumb
+    )
+  }
+  upload(sid: string, name: string, bytes: Buffer, mask = false) {
+    if (bytes.length > 16 * MB) throw Error('导入图片超过 16 MB')
+    const pixels = readPng(bytes)
+    const p: Picture = {
+      id: uuid(),
+      name,
+      kind: mask ? 'mask' : 'upload',
+      width: pixels.width,
+      height: pixels.height,
+      created: Date.now(),
+      star: false,
+      seed: null,
+      job: null
+    }
+    const raw = encode(mask ? makeMask(pixels) : pixels),
+      thumb = thumbnail(pixels)
+    if (raw.length > 20 * MB) throw Error('转为 PNG 后图片过大，请先缩小原图')
+    this.atomic(() => {
+      this.putPicture(sid, p, raw, thumb)
+      this.bump(sid)
+    })
+    return p
+  }
+  gallery(sid: string, offset = 0, filter = 'all', search = '') {
+    const where =
+      filter === 'star'
+        ? ' AND star=1'
+        : filter === 'upload'
+          ? " AND kind='upload'"
+          : filter === 'result'
+            ? ' AND job IS NOT NULL'
+            : ''
+    return this.all<RawPicture>(
+      'SELECT ' +
+        pictureFields +
+        " FROM pictures WHERE sid=? AND kind!='mask'" +
+        where +
+        ' AND instr(lower(name),lower(?))>0 ORDER BY created DESC,rowid DESC LIMIT 48 OFFSET ?',
+      sid,
+      search,
+      offset
+    ).map(picture)
+  }
+  history(sid: string, offset = 0, job?: string): Job[] {
+    const rows = this.all<RawJob>(
+      'SELECT id,created,action,status,recipe,message,(receipt IS NOT NULL) AS recoverable,acknowledged FROM jobs WHERE sid=?' +
+        (job ? ' AND id=?' : '') +
+        ' ORDER BY created DESC,rowid DESC LIMIT 16 OFFSET ?',
+      sid,
+      ...(job ? [job] : []),
+      offset
+    )
+    return rows.map((row) => ({
+      ...row,
+      recipe: readRecipe(row.recipe),
+      recoverable: !!row.recoverable,
+      images: this.all<RawPicture>(
+        'SELECT ' + pictureFields + ' FROM pictures WHERE sid=? AND job=? ORDER BY rowid',
+        sid,
+        row.id
+      ).map(picture)
+    }))
+  }
+  state(sid: string, configured: boolean): StudioState {
+    const current = this.desk(sid)
+    const uploads = this.gallery(sid, 0, 'upload').slice(0, 12)
+    return {
+      ...current,
+      proposals: this.ideas(sid),
+      snippets: this.snippets(sid),
+      jobs: this.history(sid),
+      uploads,
+      configured
+    }
+  }
+  begin(sid: string, job: Job, rev: number) {
+    recipe.parse(job.recipe)
+    this.atomic(() => {
+      this.desk(sid, rev)
+      if (this.one("SELECT 1 FROM jobs WHERE status='running'"))
+        throw Error('另有请求正在处理，完成后可再次确认')
+      if (this.one("SELECT 1 FROM jobs WHERE sid=? AND status='unknown' AND acknowledged=0", sid))
+        throw Error('上次生成结果未知，请先到历史记录核对，避免重复扣费')
+      if (this.one('SELECT 1 FROM jobs WHERE id=?', job.id)) throw Error('本次确认已经使用')
+      this.run(
+        "INSERT INTO jobs(sid,id,created,action,status,recipe) VALUES(?,?,?,?,'running',?)",
+        sid,
+        job.id,
+        job.created,
+        job.action,
+        JSON.stringify(job.recipe)
+      )
+      this.bump(sid)
+    })
+  }
+  timeout(now = Date.now()) {
+    const cutoff = now - 300000
+    const row = this.one<{ sid: string; id: string }>(
+      "SELECT sid,id FROM jobs WHERE status='running' AND created<?",
+      cutoff
+    )
+    if (row) this.fail(row.sid, row.id, 'unknown', '生成中断，请核对账户记录。系统不会自动重发。')
+  }
+  acknowledge(sid: string, id: string) {
+    this.atomic(() => {
+      this.run("UPDATE jobs SET acknowledged=1 WHERE sid=? AND id=? AND status='unknown'", sid, id)
+      this.bump(sid)
+    })
+  }
+  receipt(sid: string, id: string) {
+    const row = this.one<{ receipt: Uint8Array }>(
+      "SELECT receipt FROM jobs WHERE sid=? AND id=? AND status='unknown' AND receipt IS NOT NULL",
+      sid,
+      id
+    )
+    if (!row) throw Error('本地没有可导入的回执')
+    return Buffer.from(row.receipt)
+  }
+  storeReceipt(sid: string, id: string, data: Buffer) {
+    this.run("UPDATE jobs SET receipt=? WHERE sid=? AND id=? AND status='running'", data, sid, id)
+  }
+  complete(sid: string, job: Job, images: ResultImage[]) {
+    this.atomic(() => {
+      const partial = images.length < job.recipe.samples
+      if (
+        !this.run(
+          "UPDATE jobs SET status=?,message=?,receipt=NULL WHERE sid=? AND id=? AND status IN ('running','unknown')",
+          partial ? 'partial' : 'success',
+          partial ? '仅收到 ' + images.length + ' 张，已保留。不会自动补发。' : '',
+          sid,
+          job.id
+        )
+      )
+        throw Error('该回执已经处理')
+      for (const { index, width, height, seed, bytes, thumb } of images) {
+        const name =
+          (job.recipe.title || job.recipe.prompt.slice(0, 40) || '新画稿') +
+          (images.length > 1 ? ' · ' + (index + 1) : '')
+        this.putPicture(
+          sid,
+          {
+            id: uuid(),
+            name,
+            width,
+            height,
+            seed,
+            kind: job.action === 'upscale' ? 'upscale' : 'result',
+            created: job.created,
+            star: false,
+            job: job.id
+          },
+          bytes,
+          thumb
+        )
+      }
+      this.bump(sid)
+    })
+  }
+  fail(sid: string, id: string, status: 'failed' | 'unknown', message: string) {
+    this.atomic(() => {
+      this.run(
+        "UPDATE jobs SET status=?,message=? WHERE sid=? AND id=? AND status='running'",
+        status,
+        message,
+        sid,
+        id
+      )
+      this.bump(sid)
+    })
+  }
+}

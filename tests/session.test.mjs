@@ -1,0 +1,119 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { Session } from '../dist/client/session.js'
+import { emptyRecipe } from '../dist/core/recipe.js'
+import { setup, png } from './helpers.mjs'
+
+test('新稿清空旧提案并拦截迟到的工具调用，历史稿和片段仍可读', async (t) => {
+  const { call, save, db, preview, confirm, calls } = await setup(t)
+  const first = await save({}, 0, ['seed'])
+  await call({ op: 'snippet', name: '主色', text: 'blue sky' })
+  const old = { base: 1, variants: [{ title: '远景', reason: '突出主体', changes: { prompt: 'hill' } }] }
+  const { ideas } = db.propose('A', old)
+  const pending = await preview()
+  const fresh = await call({ op: 'reset', rev: 1 })
+  assert.equal(fresh.rev, 2)
+  assert.deepEqual(fresh.draft, emptyRecipe())
+  assert.deepEqual(fresh.locks, [])
+  assert.equal(fresh.snippets.length, 1)
+  assert.equal(fresh.proposals.length, 0)
+  assert.deepEqual(await call({ op: 'version', rev: 1 }), first.draft)
+  await assert.rejects(confirm(pending.ticket), /更新/)
+  await assert.rejects(call({ op: 'review', id: ideas[0].id, rev: 2, keys: ['prompt'] }), /已处理/)
+  assert.throws(() => db.propose('A', old), /更新/)
+  assert.equal(calls.length, 0)
+})
+test('保留最近 80 版，读取旧版本不改变当前稿', async (t) => {
+  const { call, save } = await setup(t)
+  for (let i = 0; i < 85; i++) await save({ title: 'R' + (i + 1) }, i)
+  const history = await call({ op: 'versions' })
+  assert.equal(history.length, 80)
+  assert.equal(history.at(-1).rev, 6)
+  await assert.rejects(call({ op: 'version', rev: 5 }))
+  assert.equal((await call({ op: 'version', rev: 10 })).title, 'R10')
+  assert.equal((await call({ op: 'state' })).rev, 85)
+})
+test('超小图片可以导入，但在创建超分记录前被拦截', async (t) => {
+  const { call, preview, save, calls } = await setup(t)
+  await save()
+  const pic = await call({ op: 'upload', name: 'tiny.png', data: png(1, 1).toString('base64') })
+  await assert.rejects(preview(1, pic.id), /超分原图/)
+  assert.deepEqual((await call({ op: 'state' })).jobs, [])
+  assert.equal(calls.length, 0)
+})
+test('慢速自动保存期间继续打字时按版本串行保存，不丢后续编辑', async (t) => {
+  const { call } = await setup(t)
+  let resolve
+  const wait = new Promise((r) => {
+    resolve = r
+  })
+  const writes = []
+  const s = new Session({
+    rpc: async (action) => {
+      if (action.op === 'save') {
+        writes.push([action.rev, action.draft.title])
+        await wait
+      }
+      return call(action)
+    }
+  })
+  await s.refresh()
+  s.change({ title: '山' })
+  const first = s.flush()
+  s.change({ title: '山间的灯火' })
+  resolve()
+  await Promise.all([first, s.flush()])
+  assert.deepEqual(writes, [
+    [0, '山'],
+    [1, '山间的灯火']
+  ])
+  assert.equal(s.snapshot().data.rev, 2)
+  assert.equal(s.snapshot().dirty, false)
+})
+test('审阅响应到达前在另一窗格编辑，只同步实际修改的字段', async (t) => {
+  const { db, call, save } = await setup(t)
+  await save()
+  const id = db.propose('A', {
+    base: 1,
+    variants: [{ title: '雾', reason: '柔化边界', changes: { prompt: 'foggy coast' } }]
+  }).ideas[0].id
+  const gate = Promise.withResolvers(),
+    started = Promise.withResolvers()
+  const s = new Session({
+    rpc: async (action) => {
+      const data = await call(action)
+      if (action.op === 'review') {
+        started.resolve()
+        await gate.promise
+      }
+      return data
+    }
+  })
+  await s.refresh()
+  const review = s.mutate({ op: 'review', id, keys: ['prompt'] })
+  await started.promise
+  s.change({ title: '雾中的海岸' }, ['seed'])
+  const flushed = s.flush()
+  gate.resolve()
+  await Promise.all([review, flushed])
+  const { data, dirty } = s.snapshot()
+  assert.equal(dirty, false)
+  assert.equal(data.draft.prompt, 'foggy coast')
+  assert.equal(data.draft.title, '雾中的海岸')
+  assert.deepEqual(data.locks, ['seed'])
+  assert.equal(data.rev, 3)
+})
+test('多窗口冲突不会覆盖其他稿件，本地文字可备份或再次载入', async (t) => {
+  const { call, save } = await setup(t)
+  const s = new Session({ rpc: call })
+  await s.refresh()
+  s.change({ prompt: '保留未保存的文字' })
+  await save({ prompt: '新版本' })
+  await assert.rejects(s.flush(), /另一处/)
+  await s.refresh()
+  assert.equal(s.snapshot().data.draft.prompt, '保留未保存的文字')
+  assert.ok(s.snapshot().dirty)
+  await s.refresh(true)
+  assert.equal(s.snapshot().data.draft.prompt, '新版本')
+  assert.equal(s.snapshot().dirty, false)
+})

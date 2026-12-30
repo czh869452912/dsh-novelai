@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.lab/
+.local/
+*.db*
+*.log
+*.tgz
+release/SHA256SUMS
+.env*
+!.env.example
+coverage/
+test-results/

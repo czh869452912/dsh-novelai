@@ -1,0 +1,168 @@
+import type { AiReference, Group, Recipe, Rpc, StudioState } from '../core/recipe.js'
+import { diff } from '../core/recipe.js'
+export type Host = { rpc: Rpc; ask?: (ref: AiReference) => 'sent' | 'quoted'; demo?: boolean }
+type Snapshot = {
+  data?: StudioState
+  dirty: boolean
+  error: string
+  busy: boolean
+  focus?: { id: string; n: number }
+}
+export const explain = (error: unknown) => (error instanceof Error ? error.message : '操作失败，请重试')
+
+// Both the conversation view and side pane can display the same session.
+// Serialize writes here, keeping any keystrokes entered after a save started.
+export class Session {
+  private listeners = new Set<() => void>()
+  private state: Snapshot = { dirty: false, error: '', busy: false }
+  private saveTimer?: ReturnType<typeof setTimeout>
+  private interval?: ReturnType<typeof setInterval>
+  private focusSeq = 0
+  private changes = 0
+  private label = '手动编辑'
+  private saving?: Promise<void>
+  private writing?: Promise<StudioState>
+  private refreshId = 0
+  private polling = false
+  constructor(readonly host: Host) {}
+  readonly snapshot = () => this.state
+  readonly subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    if (this.listeners.size === 1) {
+      void this.refresh()
+      this.interval = setInterval(() => {
+        if (!document.hidden) void this.refresh()
+      }, 1800)
+      document.addEventListener('visibilitychange', this.visibility)
+      window.addEventListener('beforeunload', this.beforeUnload)
+    }
+    return () => {
+      this.listeners.delete(listener)
+      if (!this.listeners.size) {
+        clearInterval(this.interval)
+        document.removeEventListener('visibilitychange', this.visibility)
+        window.removeEventListener('beforeunload', this.beforeUnload)
+        void this.flush().catch(() => {})
+      }
+    }
+  }
+  private beforeUnload = (e: BeforeUnloadEvent) => {
+    if (this.state.dirty) {
+      e.preventDefault()
+      e.returnValue = true
+    }
+  }
+  private visibility = () => {
+    if (document.hidden) void this.flush().catch(() => {})
+    else void this.refresh()
+  }
+  private set(patch: Partial<Snapshot>) {
+    this.state = { ...this.state, ...patch }
+    for (const fn of this.listeners) fn()
+  }
+  showIdea(id: string) {
+    this.set({ focus: { id, n: ++this.focusSeq } })
+    void this.refresh()
+  }
+  clearFocus() {
+    if (this.state.focus) this.set({ focus: undefined })
+  }
+  async refresh(discard = false) {
+    if (this.state.busy || (!discard && (this.state.dirty || this.polling)) || this.saving) return
+    if (discard) clearTimeout(this.saveTimer)
+    const seq = ++this.refreshId
+    this.polling = true
+    try {
+      const result = await this.host.rpc<
+        StudioState | { unchanged: true; configured: boolean; connection: StudioState['connection'] }
+      >({
+        op: 'state',
+        known: discard ? undefined : this.state.data?.stamp
+      })
+      if (seq !== this.refreshId) return
+      if ('unchanged' in result) {
+        const data = this.state.data
+        if (data && data.connection !== result.connection)
+          this.set({ data: { ...data, connection: result.connection, configured: result.configured } })
+        if (this.state.error && !this.state.dirty) this.set({ error: '' })
+      } else this.set({ data: result, dirty: false, error: '' })
+    } catch (e) {
+      if (seq === this.refreshId) this.set({ error: explain(e) })
+    } finally {
+      this.polling = false
+    }
+  }
+  change(patch: Partial<Recipe>, locks?: Group[], label = '手动编辑') {
+    const data = this.state.data
+    if (!data) return
+    this.refreshId++
+    this.changes++
+    this.label = label
+    this.set({
+      data: { ...data, draft: { ...data.draft, ...patch }, locks: locks ?? data.locks },
+      dirty: true
+    })
+    clearTimeout(this.saveTimer)
+    this.saveTimer = setTimeout(() => void this.flush().catch(() => {}), 500)
+  }
+  async flush(): Promise<void> {
+    clearTimeout(this.saveTimer)
+    if (this.writing) {
+      await this.writing.catch(() => {})
+      return this.flush()
+    }
+    if (this.saving) return this.saving
+    if (!this.state.dirty) return
+    const persist = async () => {
+      while (this.state.dirty && this.state.data) {
+        const { draft, locks, rev } = this.state.data,
+          seq = this.changes
+        try {
+          const saved = await this.host.rpc({ op: 'save', draft, locks, rev, label: this.label })
+          if (this.changes === seq) this.set({ data: saved, dirty: false, error: '' })
+          else this.set({ data: { ...saved, draft: this.state.data.draft, locks: this.state.data.locks } })
+        } catch (e) {
+          this.set({ error: explain(e) })
+          throw e
+        }
+      }
+    }
+    this.saving = persist().finally(() => {
+      this.saving = undefined
+    })
+    return this.saving
+  }
+  // Only a UI event may invoke a mutation. Do not replay ambiguous operations.
+  async mutate(action: { op: string; [k: string]: unknown }) {
+    if (this.state.busy) throw Error('请等待当前操作完成')
+    this.refreshId++
+    this.set({ busy: true })
+    try {
+      await this.flush()
+      const before = this.state.data!
+      const replacesDraft = action.op === 'review' || action.op === 'reset'
+      this.writing = this.host.rpc({ ...action, ...(replacesDraft ? { rev: before.rev } : {}) })
+      const result = await this.writing
+      if (this.state.dirty) {
+        const local = this.state.data!
+        if (!replacesDraft && result.rev !== before.rev) {
+          this.set({ error: '草稿已在另一处更新，请先备份并重新载入' })
+          return result
+        }
+        const patch = Object.fromEntries(diff(before.draft, local.draft).map((k) => [k, local.draft[k]]))
+        this.set({
+          data: {
+            ...result,
+            draft: { ...result.draft, ...patch },
+            locks: local.locks === before.locks ? result.locks : local.locks
+          },
+          error: ''
+        })
+      } else this.set({ data: result, error: '' })
+      return result
+    } finally {
+      this.writing = undefined
+      this.set({ busy: false })
+    }
+  }
+}

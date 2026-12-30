@@ -1,0 +1,326 @@
+import React, { useEffect, useRef, useState } from 'react'
+import {
+  AlertCircle,
+  ArrowUpRight,
+  Check,
+  Eye,
+  EyeOff,
+  KeyRound,
+  LoaderCircle,
+  LockKeyhole,
+  Plug,
+  Send,
+  Wallet
+} from 'lucide-react'
+import {
+  actionLabel,
+  medium,
+  modelLabel,
+  samplers,
+  type Balance,
+  type Preview,
+  type Recipe
+} from '../core/recipe.js'
+import { captions } from '../core/protocol.js'
+import { IconButton, ModalBox, PictureImg, useDesk } from './ui.js'
+
+function BalanceCheck({ token, compact = false }: { token?: string; compact?: boolean }) {
+  const { api, state, run } = useDesk()
+  const [loading, wait] = useState(false)
+  const [result, set] = useState<Balance>()
+  const seq = useRef(0)
+  useEffect(() => {
+    seq.current++
+    set(undefined)
+    wait(false)
+  }, [token, state.connection])
+  function query() {
+    const id = ++seq.current
+    wait(true)
+    set(undefined)
+    run(async () => {
+      try {
+        const data = await api<Balance>({ op: 'balance', token: token?.trim() || undefined })
+        if (id === seq.current) set(data)
+      } finally {
+        if (id === seq.current) wait(false)
+      }
+    })
+  }
+  return (
+    <div className="ni-stack ni-tight">
+      <div className="ni-row ni-wrap">
+        <button disabled={loading || (!token?.trim() && !state.configured)} onClick={query}>
+          {loading ? <LoaderCircle className="ni-spin" /> : <Wallet />}
+          {result ? '刷新余额' : compact ? '查询 Anlas 余额' : '验证令牌与余额'}
+        </button>
+        {result && <b>{(result.fixed + result.purchased).toLocaleString()} Anlas</b>}
+      </div>
+      {result ? (
+        <small role="status">
+          验证成功 · {result.active ? '订阅有效' : '无有效订阅'} · 固定 {result.fixed} / 已购{' '}
+          {result.purchased} · {new Date(result.fetchedAt).toLocaleTimeString('zh-CN')}
+        </small>
+      ) : (
+        !compact && <small>按需向 NovelAI 查询订阅和余额。测试不会保存输入的令牌或生成图片。</small>
+      )}
+    </div>
+  )
+}
+export function Connection({ close }: { close: () => void }) {
+  const { state, session, run, note, busy, api } = useDesk()
+  const [text, set] = useState('')
+  const [visible, show] = useState(false)
+  const [testing, test] = useState(false)
+  const [verified, mark] = useState(false)
+  function apply(token: string) {
+    run(async () => {
+      const next = await session.mutate({ op: 'connect', token })
+      set('')
+      mark(false)
+      note(token ? '已为当前会话设置令牌' : next.configured ? '已恢复使用环境变量' : '已断开连接')
+      if (token) close()
+    })
+  }
+  return (
+    <ModalBox
+      title="连接 NovelAI"
+      close={close}
+      footer={
+        <>
+          {state.connection === 'session' && <button onClick={() => apply('')}>清除令牌</button>}
+          <button disabled={busy || !text.trim()} className="ni-primary" onClick={() => apply(text)}>
+            <KeyRound />
+            本次会话使用
+          </button>
+        </>
+      }
+    >
+      <div className="ni-stack">
+        <div className="ni-inline ni-stack ni-tight">
+          <div className="ni-row">
+            <LockKeyhole />
+            <b>
+              {state.connection === 'environment'
+                ? '已读取环境变量'
+                : state.connection === 'session'
+                  ? '会话令牌已设置'
+                  : '未设置 API 令牌'}
+            </b>
+          </div>
+          <p>在 NovelAI 账户设置中创建 Persistent API Token。请勿把令牌发到对话中。</p>
+          <a href="https://novelai.net/" target="_blank" rel="noreferrer">
+            打开 NovelAI <ArrowUpRight />
+          </a>
+        </div>
+        <label>
+          Persistent API Token
+          <div className="ni-row ni-pad-top">
+            <input
+              aria-label="NovelAI API Token"
+              autoComplete="off"
+              type={visible ? 'text' : 'password'}
+              placeholder={state.configured ? '输入新令牌以替换' : '粘贴令牌，不含 Bearer'}
+              maxLength={4096}
+              spellCheck={false}
+              value={text}
+              onChange={(e) => set(e.target.value)}
+            />
+            <IconButton
+              icon={visible ? EyeOff : Eye}
+              label={visible ? '隐藏令牌' : '显示令牌'}
+              onClick={() => show(!visible)}
+            />
+          </div>
+        </label>
+        <p className="ni-muted">
+          手动输入的令牌仅保留在宿主进程内存中，按会话使用。重启后失效。也可在启动前设置{' '}
+          <code>NOVELAI_TOKEN</code>，供这个宿主的本机画台会话使用。
+        </p>
+        <BalanceCheck token={text} />
+        <button
+          disabled={testing || !!text}
+          onClick={() =>
+            run(async () => {
+              test(true)
+              mark(false)
+              try {
+                await api({ op: 'suggest', model: state.draft.model, prompt: 'sky' })
+                mark(true)
+              } finally {
+                test(false)
+              }
+            })
+          }
+        >
+          {testing ? <LoaderCircle className="ni-spin" /> : verified ? <Check /> : <Plug />}
+          {verified ? '标签服务可用' : '测试标签服务'}
+        </button>
+        <small>
+          仅查询 “sky” 标签，不生成图片。此接口允许匿名查询，响应成功不能验证生成权限。实际生成费用以 NovelAI
+          为准。
+        </small>
+      </div>
+    </ModalBox>
+  )
+}
+export function PromptSummary({ d }: { d: Recipe }) {
+  const { prompt, negative } = captions(d)
+  return (
+    <div className="ni-stack ni-tight">
+      <b>实际提示词</b>
+      <div className="ni-pre">{prompt || '空白'}</div>
+      {d.characters
+        .filter((c) => c.enabled)
+        .map((c, i) => (
+          <section key={i}>
+            <b>
+              {c.name || '角色 ' + (i + 1)} {d.useCoordinates && ' · ' + c.x + ', ' + c.y}
+            </b>
+            <div className="ni-pre">
+              {c.prompt}
+              {c.negative && !medium(d) && <small>排除 · {c.negative}</small>}
+            </div>
+          </section>
+        ))}
+      <b>实际排除词</b>
+      <div className="ni-pre">{negative || '空白'}</div>
+      {medium(d) && <small>Medium 会忽略自定义排除词和引导重缩放。</small>}
+    </div>
+  )
+}
+export function Confirm({
+  preview: v,
+  close,
+  confirmed
+}: {
+  preview: Preview
+  close: () => void
+  confirmed: (id: string) => void
+}) {
+  const { state, session, run, note, modal, busy } = useDesk()
+  const [loading, set] = useState(false)
+  const d = v.recipe
+  const stale = v.revision !== state.rev
+  function send() {
+    if (loading || busy || stale) return
+    if (!state.configured) {
+      close()
+      modal('connection')
+      return
+    }
+    set(true)
+    run(async () => {
+      try {
+        await session.mutate({ op: 'confirm', ticket: v.ticket })
+        confirmed(v.ticket)
+        note('已提交一次请求，可继续编辑下一张画稿')
+      } finally {
+        set(false)
+        close()
+      }
+    })
+  }
+  return (
+    <ModalBox
+      title={'确认' + actionLabel[v.action]}
+      close={() => {
+        if (!loading) close()
+      }}
+      footer={
+        <>
+          <button disabled={loading} onClick={close}>
+            返回编辑
+          </button>
+          <button className="ni-primary" disabled={loading || busy || stale} onClick={send}>
+            {loading ? <LoaderCircle className="ni-spin" /> : state.configured ? <Send /> : <KeyRound />}
+            {state.configured
+              ? v.action === 'upscale'
+                ? '确认放大 2×'
+                : '确认生成 ' + v.samples + ' 张'
+              : '先连接 NovelAI'}
+          </button>
+        </>
+      }
+    >
+      <div className="ni-stack">
+        <div className="ni-warning ni-row">
+          <AlertCircle />
+          <span>
+            {stale
+              ? '画稿已改变，请关闭后重新预览。'
+              : '本次将向 NovelAI 发送下方内容，可能消耗 Anlas。费用未知，不会自动重试。'}
+          </span>
+        </div>
+        {state.configured && <BalanceCheck compact />}
+        <dl className="ni-spec">
+          <dt>模型</dt>
+          <dd>
+            {modelLabel(v.model)}
+            {medium(d) ? ' · Medium' : ''}
+          </dd>
+          <dt>输出</dt>
+          <dd>
+            {v.width} × {v.height} · {v.samples} 张
+          </dd>
+          {v.action !== 'upscale' && (
+            <>
+              <dt>采样</dt>
+              <dd>
+                {samplers[medium(d) ? 'k_euler_ancestral' : d.sampler]} · {v.steps} 步 · {d.schedule}
+              </dd>
+              <dt>引导</dt>
+              <dd>
+                {d.guidance}
+                {!medium(d) && ' · 重缩放 ' + d.rescale}
+              </dd>
+              <dt>种子</dt>
+              <dd>{v.seed}</dd>
+              {d.source && (
+                <>
+                  <dt>底图</dt>
+                  <dd>
+                    变化 {d.strength} · 噪声 {d.noise} · 种子 {d.extraNoiseSeed}
+                  </dd>
+                </>
+              )}
+              {d.mask && (
+                <>
+                  <dt>重绘</dt>
+                  <dd>
+                    {d.overlay ? '合成回原图' : '不合成'} · 未遮罩区 {d.inpaintStrength}
+                  </dd>
+                </>
+              )}
+            </>
+          )}
+        </dl>
+        {(d.source || d.references.length > 0) && (
+          <div className="ni-row ni-wrap">
+            {d.source && (
+              <figure>
+                <PictureImg thumb id={d.source} className="ni-square" />
+                <figcaption>底图</figcaption>
+              </figure>
+            )}
+            {d.mask && (
+              <figure>
+                <PictureImg thumb id={d.mask} className="ni-square" />
+                <figcaption>蒙版</figcaption>
+              </figure>
+            )}
+            {d.references.map((r, i) => (
+              <figure key={i}>
+                <PictureImg thumb id={r.image} className="ni-square" />
+                <figcaption>
+                  {r.type} · {r.strength}
+                </figcaption>
+              </figure>
+            ))}
+          </div>
+        )}
+        {v.action !== 'upscale' && <PromptSummary d={d} />}
+      </div>
+    </ModalBox>
+  )
+}
