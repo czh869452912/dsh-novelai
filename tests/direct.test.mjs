@@ -689,7 +689,9 @@ test('升级旧库只恢复从未编辑的空白画稿，取最后一次成功�
     legacy.exec(
       "ALTER TABLE chat_draws DROP COLUMN base_rev; ALTER TABLE chat_draws DROP COLUMN draft_rev; DELETE FROM snapshots WHERE sid='A';"
     )
-    legacy.prepare("UPDATE desks SET rev=0, draft=? WHERE sid='A'").run(JSON.stringify(emptyRecipe()))
+    legacy
+      .prepare("UPDATE desks SET rev=0, draft=? WHERE sid='A'")
+      .run(JSON.stringify({ ...emptyRecipe(), guidance: 7 }))
     legacy.close()
     const next = await harness(managed, http, { file })
     for (let i = 0; i < 2; i++) {

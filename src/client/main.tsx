@@ -1,3 +1,4 @@
+import { Viewer } from './Viewer.js'
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   AlertCircle,
@@ -77,6 +78,9 @@ type SlotProps = {
 type Receipt = {
   base: number
   ideas?: { id: string; title: string; reason: string; changed: string[] }[]
+  path?: string
+  review?: { vision: string }[]
+  matches?: unknown[]
   status?: JobStatus
   image?: Picture
   model?: string
@@ -94,7 +98,7 @@ function receipt(block: SlotProps['block']): Receipt | undefined {
   }
 }
 type Card = { id: string; title: string; reason: string; seq: number; image?: Picture }
-const toolNames = ['nai_read', 'nai_propose', 'nai_edit', 'nai_generate', 'nai_look']
+const toolNames = ['nai_read', 'nai_propose', 'nai_edit', 'nai_generate', 'nai_look', 'nai_tags', 'nai_save']
 type Event = {
   type: string
   seq: number
@@ -318,7 +322,13 @@ export async function apply(context: HostContext) {
                     ? '查看图片'
                     : tool === 'nai_edit'
                       ? '修改提示词'
-                      : '读取画稿'}
+                      : tool === 'nai_save'
+                        ? '保存成图'
+                        : tool === 'nai_tags'
+                          ? '查询标签'
+                          : result?.review?.some((v) => v.vision === 'attached')
+                            ? '查看成图与画稿'
+                            : '读取画稿'}
             </strong>
             <span>
               {failed
@@ -335,7 +345,11 @@ export async function apply(context: HostContext) {
                       ? (result?.ideas?.length || 0) + ' 个待选'
                       : tool === 'nai_look'
                         ? '已读取'
-                        : 'v' + (result?.base ?? '–')}
+                        : tool === 'nai_save'
+                          ? (result?.path ?? '已保存')
+                          : tool === 'nai_tags'
+                            ? (result?.matches?.length ?? 0) + ' 个候选'
+                            : 'v' + (result?.base ?? '–')}
             </span>
             {inspect && <button onClick={inspect}>详情</button>}
           </div>
@@ -366,6 +380,13 @@ export async function apply(context: HostContext) {
       const { rpc } = session.host
       const [error, setError] = useState('')
       const [working, setWorking] = useState(false)
+      const [large, openLarge] = useState(false)
+      const details = () =>
+        void act(async () => {
+          const current = await rpc<Picture>({ op: 'picture', id: picture.id })
+          session.showImage(current)
+          ctx.sidebarRight.openTab('novelai')
+        })
       const cover = useRef<HTMLButtonElement>(null)
       const [visible, setVisible] = useState(false)
       useEffect(() => {
@@ -405,18 +426,13 @@ export async function apply(context: HostContext) {
       }
       return (
         <article className="ni-drawing">
+          {large && <Viewer picture={picture} api={rpc} close={() => openLarge(false)} details={details} />}
           <button
             className="ni-drawing-cover"
             ref={cover}
             aria-label={'查看成图 ' + picture.name}
-            title="查看生成参数与提示词"
-            onClick={() =>
-              act(async () => {
-                const current = await rpc<Picture>({ op: 'picture', id: picture.id })
-                session.showImage(current)
-                ctx.sidebarRight.openTab('novelai')
-              })
-            }
+            title="放大查看原图"
+            onClick={() => openLarge(true)}
           >
             <span
               style={{
@@ -444,6 +460,9 @@ export async function apply(context: HostContext) {
                 }
               >
                 <MessageSquarePlus /> 继续改
+              </button>
+              <button disabled={working} onClick={details}>
+                参数详情
               </button>
               {session.host.attach && (
                 <button

@@ -30,13 +30,19 @@
 
 | 工具 | 数据和动作 |
 | --- | --- |
-| nai_read | 读取本会话的版本 base、画稿、锁、方案、近期图片记录和直出状态。可用 image、compare 和 idea 选图、对比或指定方案。可直出且未选定素材时，lastDrawing 提供最近文生图的配方和实际种子。不含像素。 |
+| nai_read | 读取本会话的版本 base、画稿、锁、方案、近期图片记录和直出状态。用 image 或 back 选图，compare 对比，idea 指定方案。versions 按倒序列出成图，lastDrawing 提供最近文生图的配方和实际种子。续画或选图时，视觉模型默认收到目标预览，review 标记所附图片。用 preview=false 只读参数。sheet=true 读取参考页技能。 |
+| nai_tags | query 为一个短标签，默认本地检索。online=true 增加官方候选，可选 model 和 limit。count 是本地历史词频，不代表 NovelAI 理解程度。 |
+| nai_save | 传 path 和 image 或 back 之一，原样新建 PNG。使用 DSH 的工作区与沙箱策略。禁止写出工作区、覆盖文件以及导出上传图片和蒙版。 |
 | nai_propose | 按读取到的 base 提交 1 至 3 份候选改动，保留人工审阅。版本变化时先重读。 |
 | nai_edit | 主对话明确要求修改提示词时，用最新 base 和 changes 修改 prompt、negative、characters、useCoordinates。保存画稿版本，无生成请求。 |
 | nai_generate | 当 direct.allowed 为真且有绘图意图时，基于当前 draft 和最新 base 生成一张。仅在点名某张图时传 image，选方案时传 idea，二者互斥。有 direct.previous 时复用原任务。回执含 draftRev 和 synced。视觉模型还会收到原生图片块。 |
-| nai_look | 需附件服务和视觉模型。传 image 查看本会话指定的文生图，省略参数查看最近文生图。查看上传或衍生图片需传本轮分享的 grant。 |
+| nai_look | 需附件服务和视觉模型。传 image 或 back 查看本会话指定的文生图，省略参数查看最近文生图。查看上传或衍生图片需传本轮分享的 grant。 |
 
 续改前总是重读画稿。若 lastDrawing.matchesDraft 为 false，说明画台与当时的配方不同。默认保留画台的修改。视觉预览缺失时可以尝试 nai_look，禁止通过命令、数据库或文件搜索绕过分享限制。
+
+成图选择时 `back=0` 为最新，`1` 为上一版，`2` 为上上版。上传和超分不影响顺序。任务会继续生成时，先通过 `nai_read` 确认目标，之后用它返回的 `image` ID 固定版本。用 `nai_save` 写入工作区路径，如 `art/shot-01.png`。返回的文件可作为下一步素材，保留原图的 PNG 参数。导出不会触发 NovelAI 请求。
+
+插件通过宿主技能注册表提供 [novelai-reference-sheet](../skills/novelai-reference-sheet/SKILL.md)。标准和专用插画预设均可通过 `skill` 工具调用。未挂载技能工具的预设可用 `nai_read` 的 `sheet=true` 取得同一份指南和示例。
 
 视频模式可以让自己的 Agent 按要求直接绘制首帧，用户也可以先索要方案。选好图片后，由用户将成图加入输入附件。后续工具按 DSH 的图片附件机制接收用户发送的图片。发送到第三方视频服务前应说明用途并取得用户许可。更换视频参数时可重复使用该图片，无需再生成首帧。
 

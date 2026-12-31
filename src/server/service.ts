@@ -1,3 +1,5 @@
+import { tagFragment, type TagResults } from '../core/tags.js'
+import { localTags, mergeTags } from './tags.js'
 import { randomInt } from 'node:crypto'
 import { z } from 'zod'
 import {
@@ -75,6 +77,13 @@ const command = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('connect'), token: z.string().max(4096) }),
   z.strictObject({ op: z.literal('direct'), enabled: z.boolean() }),
   z.strictObject({ op: z.literal('balance'), token: tokenSchema.optional() }),
+  z.strictObject({
+    op: z.literal('tags'),
+    model: z.enum(models),
+    query: z.string().trim().min(1).max(60).refine(tagFragment),
+    online: z.boolean().default(false),
+    limit: z.int().min(1).max(16).default(8)
+  }),
   z.strictObject({
     op: z.literal('suggest'),
     model: z.enum(models),
@@ -451,6 +460,20 @@ export class Studio {
           this.direct.set(sid, { since: Date.now() })
         } else this.direct.delete(sid)
         break
+      }
+      case 'tags': {
+        const local = localTags(cmd.query)
+        const result: TagResults = { matches: local.slice(0, cmd.limit), online: 'off' }
+        if (cmd.online) {
+          try {
+            const official = await this.api.suggest(this.key(sid), cmd.model, cmd.query)
+            result.matches = mergeTags(cmd.query, local, official, cmd.limit)
+            result.online = 'ok'
+          } catch {
+            result.online = 'unavailable'
+          }
+        }
+        return result
       }
       case 'suggest':
         try {

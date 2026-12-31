@@ -177,7 +177,7 @@ export const emptyRecipe = (): Recipe => ({
   width: 832,
   height: 1216,
   steps: 23,
-  guidance: 7,
+  guidance: 5,
   rescale: 0,
   seed: null,
   samples: 1,
@@ -207,6 +207,7 @@ export function issues(d: Recipe) {
   if (d.width * d.height > MAX_PIXELS) warn('width', '总像素不能超过 3,145,728')
   if (d.effort === 'medium' && !medium(d)) warn('effort', 'Medium 只适用于 V5 Full')
   if (isV5(d) && d.schedule !== 'karras') warn('schedule', 'V5 使用 Karras 噪声计划')
+  if (isV5(d) && active.length > 22) warn('characters', 'V5 最多启用 22 个角色或定位项')
   if (!isV5(d)) {
     if (active.length > 6) warn('characters', 'V4.5 最多启用 6 个角色')
     if (d.transparent) warn('transparent', '透明背景需要 V5')

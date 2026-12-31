@@ -53,7 +53,16 @@ export async function drawingFeedback(
   exec: ToolRunContext,
   image: string
 ) {
-  if (!ctx || !exec.agent || exec.signal.aborted) return { vision: 'unavailable' }
+  if (
+    !ctx ||
+    !exec.agent ||
+    exec.signal.aborted ||
+    exec.host ||
+    exec.parent ||
+    exec.agent.session.header?.delegationDepth ||
+    ['side', 'subagent'].includes(exec.agent.session.header?.origin ?? '')
+  )
+    return { vision: 'unavailable' }
   try {
     if (!(await supportsImages(ctx, exec))) return { vision: 'text-only' }
     const { data } = studio.drawingPreview(exec.agent.session.id, image)
@@ -68,9 +77,10 @@ export function visionTool(ctx: Context, studio: Studio) {
   return defineTool({
     name: 'nai_look',
     description:
-      '查看当前会话成图，检查画面、比较和继续修改。省略参数查看最近文生图，image 指定历史文生图 ID。nai_generate 已附图时直接看回执。上传图、参考图及其衍生图需作者本轮分享的 grant，仅可读取一次。不要到文件或数据库找图。',
+      '查看当前会话成图，检查画面、比较和继续修改。续改先核对目标版本画面。省略参数查看最近文生图，image 指定历史文生图 ID，或用 back 选择版本。nai_generate 已附图时直接看回执。上传图、参考图及其衍生图需作者本轮分享的 grant，仅可读取一次。不要到文件或数据库找图。',
     parameters: {
       image: { type: 'string', description: '本会话文生图 ID，与 grant 互斥' },
+      back: { type: 'integer', description: '0 最新成图、1 上一版、2 上上版，与 image、grant 互斥' },
       grant: { type: 'string', description: '仅用于作者分享的单次图片预览' }
     },
     output: {
@@ -86,7 +96,7 @@ export function visionTool(ctx: Context, studio: Studio) {
         ]
       }
     },
-    async execute({ grant, image }, exec) {
+    async execute({ grant, image, back }, exec) {
       const agent = exec.agent
       if (
         !agent ||
@@ -96,12 +106,18 @@ export function visionTool(ctx: Context, studio: Studio) {
         ['side', 'subagent'].includes(agent.session.header?.origin ?? '')
       )
         throw Error('请在当前主对话中查看图片')
-      if (grant !== undefined && image !== undefined) throw Error('请选择一张成图或一个分享预览')
+      if (
+        [grant, image, back].filter((v) => v !== undefined).length > 1 ||
+        (back !== undefined && (!Number.isSafeInteger(back) || back < 0 || back > 1000000))
+      )
+        throw Error('请选择一张成图或一个分享预览')
       if (!(await supportsImages(ctx, exec)))
         throw Error('所选模型不支持图片，请切换视觉模型或只比较参数。不要从文件或数据库读取。')
       const sid = agent.session.id
       const { id, data } =
-        grant !== undefined ? studio.takeImage(sid, grant) : studio.drawingPreview(sid, image)
+        grant !== undefined
+          ? studio.takeImage(sid, grant)
+          : studio.drawingPreview(sid, back !== undefined ? studio.db.resultId(sid, back) : image)
       return { image: id, ...(await attach(ctx, data)) }
     }
   })

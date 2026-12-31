@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { actionLabel, canUpscale, modelLabel, type Job, type Picture, type Recipe } from '../core/recipe.js'
 import { filePicker, upload } from './References.js'
+import { Viewer } from './Viewer.js'
 import { Diff, ImportSettings } from './Review.js'
 import { GenerationSpecs, PromptSummary } from './Dialogs.js'
 import { IconButton, ModalBox, PictureImg, download, loadImage, time, useDesk } from './ui.js'
@@ -389,6 +390,7 @@ export function HistoryBox({ close }: { close: () => void }) {
 export function ImageDetail({ p, close }: { p: Picture; close: () => void }) {
   const { api, d, run, setSource, addRef, session, preview, reuse } = useDesk()
   const [job, set] = useState<Job>()
+  const [large, openLarge] = useState(false)
   const [sharing, share] = useState(false)
   const [pending, wait] = useState(false)
   const [star, favorite] = useState(p.star)
@@ -476,9 +478,18 @@ export function ImageDetail({ p, close }: { p: Picture; close: () => void }) {
     >
       <div className="ni-stack">
         <div className={original ? 'ni-result-overview' : 'ni-stack'}>
-          <div className="ni-detail-img">
+          <button
+            className="ni-detail-img ni-image-btn"
+            aria-label="放大查看原图"
+            onClick={() => openLarge(true)}
+          >
             <PictureImg id={p.id} name={p.name} />
-          </div>
+            <span>
+              <ZoomIn />
+              查看大图
+            </span>
+          </button>
+          {large && <Viewer picture={p} api={api} close={() => openLarge(false)} />}
           <div className="ni-stack">
             <div className="ni-between ni-wrap">
               <small>

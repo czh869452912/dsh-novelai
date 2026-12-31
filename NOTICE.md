@@ -6,6 +6,7 @@
 
 - [dsh-world-engine](https://github.com/czh869452912/dsh-world-engine) 提供了 DSH Web 插件接入、对话引用、纸色和夜间界面的设计参考。项目自带的 MIT 授权文本附后。
 - [autodl_minimax_h3](https://github.com/czh869452912/autodl_minimax_h3/tree/d6206de9047bb1d5fe4ecf7649adc65e17d4d7d9) 提供了图片请求字段、正负提示词预设、输入约束、图像处理及交互参考。涉及 `mobile/src/creative/novelAiProtocol.ts`、`novelAiPresets.ts`、`novelAiUsage.ts`、`novelAiUpscale.ts`、`novelAiMetadata.ts` 和相关测试。
+- 离线补全使用 H3 附带的 [a1111-sd-webui-tagcomplete 词表](https://github.com/DominikDoom/a1111-sd-webui-tagcomplete/tree/4170882f90b47be130a0ff9314f663c230b9153d)。词表以 gzip 压缩后放入 `assets/tags/danbooru.csv.gz`，保留 [MIT 许可](assets/tags/LICENSE) 和[来源记录](assets/tags/source.json)。抓取日期不代表底层数据的新旧，词频也不代表 NovelAI 模型评级。补全交互参考了 H3 的 `tagCompletion.ts`。
 - 下列观星台示例取自同一账号的 H3 测试资料，经过重新编码、清除元数据后用于画台演示和离线测试。保留原有权利归属，本项目未为这些素材附加新的许可。
 
 | 本项目文件 | H3 原文件 |

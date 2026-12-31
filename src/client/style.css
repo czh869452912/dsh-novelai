@@ -903,6 +903,61 @@
 .nai .ni-textwrap .ni-tools {
   padding: 1px 6px 4px;
   gap: 4px;
+  flex-wrap: wrap;
+}
+.nai .ni-tools .ni-completion-mode {
+  width: auto;
+  font-size: 12px;
+  min-height: 28px;
+  padding: 2px 4px;
+  color: var(--muted);
+  border: 0;
+  background-color: transparent;
+}
+.nai .ni-tag-pop {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--ink);
+  box-shadow: 0 8px 30px #091b2930;
+  overflow: auto;
+  overscroll-behavior: contain;
+  z-index: 100;
+}
+.nai .ni-tag-pop button {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 8px;
+  border: 0;
+  font-size: 13px;
+  white-space: nowrap;
+  text-align: left;
+}
+.nai .ni-tag-pop button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nai .ni-tag-pop button small {
+  flex: none;
+  font-size: 11px;
+}
+.nai .ni-tag-pop button[aria-selected='true'] {
+  color: var(--accent);
+  background: var(--tint);
+}
+.nai .ni-tag-hint {
+  display: block;
+  position: sticky;
+  bottom: -4px;
+  background: var(--raised);
+  font-size: 11px;
+  padding: 5px 8px 3px;
+  border-top: 1px solid var(--hair);
 }
 .nai .ni-tools button {
   font-size: 12px;
@@ -1238,9 +1293,197 @@
   margin: 10px 0 6px;
 }
 .nai .ni-detail-img {
+  position: relative;
+  cursor: zoom-in;
   line-height: 0;
   background: var(--ground);
   text-align: center;
+}
+.nai .ni-detail-img span {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  right: 7px;
+  bottom: 7px;
+  font-size: 12px;
+  padding: 6px 8px;
+  gap: 5px;
+  border-radius: 5px;
+  color: white;
+  background: #121c23cc;
+}
+.nai .ni-detail-img span svg {
+  width: 15px;
+  height: 15px;
+}
+.ni-viewer.ni-viewer {
+  border: none;
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  color: #f0f3f4;
+  background: #111519;
+  color-scheme: dark;
+  font:
+    14px/1.35 system-ui,
+    'Microsoft YaHei UI',
+    sans-serif;
+  overscroll-behavior: contain;
+}
+.ni-viewer::backdrop {
+  background: #111519;
+}
+.ni-viewer .ni-view-frame {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: 100%;
+  height: 100%;
+  background: #111519;
+  color: #f0f3f4;
+}
+.ni-viewer .ni-view-head,
+.ni-viewer .ni-view-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 14px;
+  background: #1c2126;
+  font-size: 13px;
+}
+.ni-viewer .ni-view-head {
+  border-bottom: 1px solid #30363b;
+}
+.ni-viewer .ni-view-head > div {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+.ni-viewer .ni-view-head b,
+.ni-viewer .ni-view-head small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: inherit;
+}
+.ni-viewer .ni-view-head small {
+  font-size: 12px;
+  color: #b7c2c9;
+  margin-top: 2px;
+}
+.ni-viewer .ni-view-foot {
+  justify-content: center;
+  border-top: 1px solid #30363b;
+  padding-bottom: max(env(safe-area-inset-bottom), 8px);
+}
+.ni-viewer .ni-view-foot i {
+  height: 22px;
+  width: 1px;
+  background: #454e55;
+  margin: 0 6px;
+}
+.ni-viewer .ni-view-foot output {
+  width: 60px;
+  text-align: center;
+  color: #f0f3f4;
+  font-variant-numeric: tabular-nums;
+}
+.ni-viewer .ni-view-frame button {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 36px;
+  height: 36px;
+  white-space: nowrap;
+  cursor: pointer;
+  padding: 0 9px;
+  background: transparent;
+  color: #ebeff1;
+  border: none;
+  border-radius: 6px;
+  font: inherit;
+}
+.ni-viewer .ni-view-frame button:hover,
+.ni-viewer .ni-view-frame button[aria-pressed='true'] {
+  background: #374149;
+  color: white;
+}
+.ni-viewer .ni-view-frame button:focus-visible {
+  outline: 2px solid #ffae78;
+  outline-offset: -1px;
+}
+.ni-viewer .ni-view-frame button[disabled] {
+  opacity: 0.42;
+  cursor: default;
+}
+.ni-viewer .ni-view-frame svg {
+  width: 18px;
+  height: 18px;
+}
+.ni-viewer .ni-view-area {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  overscroll-behavior: none;
+}
+.ni-viewer .ni-view-area:active {
+  cursor: grabbing;
+}
+.ni-viewer .ni-view-area img {
+  display: block;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  max-width: none;
+  max-height: none;
+  pointer-events: none;
+  user-select: none;
+  transform-origin: center;
+  box-shadow: 0 0 1px #fff4;
+}
+.ni-viewer .ni-immersive .ni-view-area {
+  grid-area: 1/1/4/2;
+}
+.ni-viewer .ni-immersive .ni-view-head {
+  grid-area: 1/1/2/2;
+  z-index: 1;
+}
+.ni-viewer .ni-immersive .ni-view-foot {
+  grid-area: 3/1/4/2;
+  z-index: 1;
+}
+.ni-viewer .ni-immersive :is(.ni-view-head, .ni-view-foot) {
+  background: #111519b0;
+  opacity: 0.2;
+}
+.ni-viewer .ni-immersive :is(.ni-view-head, .ni-view-foot):is(:hover, :focus-within) {
+  opacity: 1;
+}
+@media (max-width: 540px) {
+  .ni-viewer .ni-view-head,
+  .ni-viewer .ni-view-foot {
+    padding-inline: 6px;
+    gap: 2px;
+  }
+  .ni-viewer .ni-view-head button span {
+    display: none;
+  }
 }
 .nai .ni-detail-img img {
   display: inline-block;
@@ -1613,6 +1856,10 @@
   gap: 7px;
   align-items: center;
   flex-wrap: wrap;
+}
+.ni-host-call > div span {
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .ni-host-call > div span,
 .ni-host-call small {

@@ -7,6 +7,7 @@ export type Host = {
   demo?: boolean
 }
 type Snapshot = {
+  completion?: 'local' | 'online' | 'off'
   data?: StudioState
   dirty: boolean
   error: string
@@ -53,6 +54,9 @@ export class Session {
   private refreshId = 0
   private refreshing?: Promise<void>
   constructor(readonly host: Host) {}
+  setCompletion(completion: NonNullable<Snapshot['completion']>) {
+    this.set({ completion })
+  }
   readonly snapshot = () => this.state
   readonly subscribe = (listener: () => void) => {
     this.listeners.add(listener)

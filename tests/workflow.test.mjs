@@ -17,7 +17,7 @@ test('普通会话只查询画台不会建稿，不跨会话读取或提交', as
   const ctx = { ...execution, agent: { session: { id: 'B', header: { agentPreset: 'video' } } } }
   assert.equal(await call({ op: 'hasDesk' }, 'B'), false)
   assert.equal(db.stamp('B'), -1)
-  const initial = JSON.parse(await read.execute({}, ctx))
+  const initial = JSON.parse((await read.execute({}, ctx)).state)
   assert.equal(await call({ op: 'hasDesk' }, 'B'), true)
   assert.equal(initial.direct.allowed, false)
   assert.equal(initial.draft.prompt, '')
@@ -31,10 +31,10 @@ test('DSH 会话工具支持直出，提案仍保留分项审阅与锁定', asyn
   const tools = agentTools(studio)
   assert.deepEqual(
     tools.map((t) => t.name),
-    ['nai_read', 'nai_propose', 'nai_edit', 'nai_generate']
+    ['nai_read', 'nai_propose', 'nai_edit', 'nai_generate', 'nai_tags']
   )
   const [read, propose] = tools
-  const current = JSON.parse(await read.execute({}, execution))
+  const current = JSON.parse((await read.execute({}, execution)).state)
   assert.equal(current.base, 1)
   assert.deepEqual(current.locked, ['seed', 'extraNoiseSeed'])
   assert.ok(!JSON.stringify(current).includes(key))

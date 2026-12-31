@@ -40,6 +40,18 @@ function promptEdit(text: string) {
 }
 export function allowsDrawing(text: string) {
   const value = authorText(text)
+  // Choosing an existing asset for delivery differs from choosing a proposal
+  // to render. A mixed request can still explicitly ask for a new drawing.
+  if (
+    !/(?:再画|重画|另画|续画|再来|再出|重新生成|再生成|新生成|改成|换成|画一|生图|出图|绘制|生成一|\b(?:draw|render|generate|redraw|paint)\b)/iu.test(
+      value
+    ) &&
+    /(?:保存|导出|下载|拷贝|复制到|另存|定稿|采用原图|就用(?:这|那|上上?一?版|上一张)|\b(?:save|export|download|copy)\b)/iu.test(
+      value
+    ) &&
+    !/(?:方案|草案|提案|proposal)/iu.test(value)
+  )
+    return false
   if (
     promptEdit(value) &&
     /(?:仅|只)(?:要|需|想|用)?(?:改|修改|编辑|调整|更新|优化|润色)|\b(?:only|just) (?:edit|update|rewrite)\b/iu.test(
@@ -51,7 +63,7 @@ export function allowsDrawing(text: string) {
   return !vetoes.some((veto) => veto.test(value))
 }
 
-async function liveMessage(exec: ToolRunContext) {
+export async function liveMessage(exec: ToolRunContext) {
   const session = exec.agent?.session
   if (
     !session?.header ||
@@ -104,8 +116,11 @@ export async function canEditPrompt(exec: ToolRunContext) {
   return !text.startsWith('/') && promptEdit(text)
 }
 
-export async function liveDrawingRequest(exec: ToolRunContext): Promise<DrawRequest | undefined> {
-  const current = await liveMessage(exec)
+export async function liveDrawingRequest(
+  exec: ToolRunContext,
+  message?: Awaited<ReturnType<typeof liveMessage>>
+): Promise<DrawRequest | undefined> {
+  const current = message ?? (await liveMessage(exec))
   if (!current || !allowsDrawing(current.text)) return
   const { text, id, time } = current
   const request: DrawRequest = { id, time }

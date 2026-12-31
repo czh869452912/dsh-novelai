@@ -1,7 +1,8 @@
 import React, { useRef, useState } from 'react'
 import { Check, Copy, Eye, Library, LoaderCircle, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
-import { medium, type Fragment, type Group } from '../core/recipe.js'
+import { isV5, medium, type Fragment, type Group } from '../core/recipe.js'
 import { qualityNames, undesiredNames } from '../core/protocol.js'
+import { TagArea, CompletionMode } from './TagArea.js'
 import { GroupTitle, IconButton, ModalBox, Select, useDesk } from './ui.js'
 
 const starter = [
@@ -75,11 +76,12 @@ function Fragments({
           </label>
           <label>
             提示词
-            <textarea
+            <TagArea
+              aria-label="片段提示词"
               rows={6}
               maxLength={3000}
               value={edit.text}
-              onChange={(e) => setEdit({ ...edit, text: e.target.value })}
+              onChange={(text) => setEdit({ ...edit, text })}
             />
           </label>
         </div>
@@ -223,8 +225,8 @@ export function PromptBox({
         {label}
       </GroupTitle>
       <div className="ni-textwrap">
-        <textarea
-          ref={ref}
+        <TagArea
+          editor={ref}
           value={value}
           rows={small ? 2 : negative ? 3 : 5}
           disabled={disabled}
@@ -232,7 +234,7 @@ export function PromptBox({
           spellCheck={false}
           aria-label={label}
           placeholder={placeholder}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={onChange}
         />
         <div className="ni-tools ni-row">
           <button
@@ -260,6 +262,7 @@ export function PromptBox({
             <Search />
             查标签
           </button>
+          <CompletionMode />
           <span className="ni-spacer" />
           <small>{value.length}</small>
           {value && (
@@ -374,6 +377,13 @@ export function PromptPanel() {
           </div>
         }
       />
+      {isV5(d) &&
+        (medium(d) || d.undesired === 'heavy' || d.undesired === 'humanFocus') &&
+        /multiple[ _]views|(?:reference|character) sheet|turnaround|三视图|多视角/iu.test(d.prompt) && (
+          <small className="ni-warning">
+            当前排除预设包含 multiple views。绘制多视图时，建议用 High 和轻度排除预设。
+          </small>
+        )}
       <div className="ni-row ni-wrap">
         <button onClick={() => modal('prompt')}>
           <Eye />

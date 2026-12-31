@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import {
   Download,
-  Expand,
+  SlidersHorizontal,
   FileInput,
   ImagePlus,
   Maximize,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { modelLabel, type Picture } from '../core/recipe.js'
 import { download, IconButton, loadImage, PictureImg, useDesk } from './ui.js'
+import { Viewer } from './Viewer.js'
 import { examples } from './samples.js'
 import { upload } from './References.js'
 
@@ -33,7 +34,8 @@ export function Stage({
   expand: () => void
   expanded: boolean
 }) {
-  const { d, api, state, session, run, modal, choose, view, reuse, setSource, note } = useDesk()
+  const { d, api, state, session, run, choose, view, reuse, setSource, note } = useDesk()
+  const [inspecting, inspect] = useState<Picture>()
   const [zoom, setZoom] = useState(1)
   const [over, hover] = useState('')
   const v = examples[sample]
@@ -46,6 +48,14 @@ export function Stage({
   const usingSample = !picture
   return (
     <section className={'ni-stage' + (expanded ? ' ni-expanded' : '')} aria-label="画面预览">
+      {inspecting && (
+        <Viewer
+          picture={inspecting}
+          api={api}
+          close={() => inspect(undefined)}
+          details={() => view(inspecting)}
+        />
+      )}
       <div className="ni-stage-bar ni-between">
         <div className="ni-row ni-tight">
           <b>
@@ -80,8 +90,8 @@ export function Stage({
           <IconButton icon={ZoomIn} label="放大" onClick={() => setZoom(zoom + 0.5)} disabled={zoom >= 4} />
           <IconButton
             icon={expanded ? Minimize : Maximize}
-            label={expanded ? '收起画布' : '展开画布'}
-            onClick={expand}
+            label={expanded ? '收起画布' : picture ? '全窗口查看' : '展开画布'}
+            onClick={() => (picture && !expanded ? inspect(picture) : expand())}
           />
         </div>
       </div>
@@ -114,8 +124,8 @@ export function Stage({
           >
             <button
               className="ni-image-btn"
-              aria-label={usingSample ? '展开示例图' : '查看图像详情'}
-              onClick={() => (picture ? modal('image') : expand())}
+              aria-label={usingSample ? '展开示例图' : '放大查看成图'}
+              onClick={() => (picture ? inspect(picture) : expand())}
             >
               {picture ? (
                 <PictureImg id={picture.id} name={picture.name} />
@@ -182,7 +192,7 @@ export function Stage({
                 <ImagePlus /> 用作底图
               </button>
             )}
-            <IconButton icon={Expand} label="查看详情" onClick={() => view(picture)} />
+            <IconButton icon={SlidersHorizontal} label="查看详情" onClick={() => view(picture)} />
           </>
         ) : (
           <button className="ni-sample-action" onClick={loadSample}>

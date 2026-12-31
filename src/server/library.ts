@@ -145,7 +145,16 @@ export class Library {
     if (jobId)
       this.atomic(() => {
         const current = this.desk(sid)
-        if (current.rev || current.locks.length || diff(emptyRecipe(), current.draft).length) return
+        // The old blank desk used guidance 7. Only accept the two known defaults.
+        if (
+          current.rev ||
+          current.locks.length ||
+          diff(
+            current.draft.guidance === 7 ? { ...emptyRecipe(), guidance: 7 } : emptyRecipe(),
+            current.draft
+          ).length
+        )
+          return
         const job = this.history(sid, 0, jobId)[0]
         if (job?.images[0]) this.syncDrawing(sid, job, job.images[0].seed, 0)
       })
@@ -488,6 +497,23 @@ export class Library {
       search,
       offset
     ).map(picture)
+  }
+  // Number generated results independently from draft revisions. Uploads,
+  // masks and enlarged copies must not shift "two versions ago".
+  results(sid: string, offset = 0, limit = 10) {
+    return this.all<{ image: string; name: string; seed: number | null; created: number; version: number }>(
+      `SELECT id AS image, name, seed, created, row_number() OVER (ORDER BY created, rowid) AS version
+        FROM pictures WHERE sid=? AND kind='result' AND job IS NOT NULL
+        ORDER BY created DESC,rowid DESC LIMIT ? OFFSET ?`,
+      sid,
+      limit,
+      offset
+    ).map((row, i) => ({ ...row, back: offset + i }))
+  }
+  resultId(sid: string, back: number) {
+    const found = this.results(sid, back, 1)[0]
+    if (!found) throw Error('没有对应的成图版本，请用 nai_read 核对 versions')
+    return found.image
   }
   // A later upload or upscale must not hide the recipe for a chat follow-up.
   latestDrawing(sid: string) {

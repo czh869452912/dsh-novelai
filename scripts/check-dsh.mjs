@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { mkdtempSync, existsSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, existsSync, mkdirSync, writeFileSync, readFileSync, rmSync, globSync } from 'node:fs'
+import { zstdDecompressSync } from 'node:zlib'
 import { join, resolve } from 'node:path'
 import { spawn, execFileSync } from 'node:child_process'
 import { chromium } from 'playwright-core'
@@ -68,6 +69,9 @@ const model = createServer(async (req, res) => {
   const inspectAt = messages.findLastIndex(
     (m) => m.role === 'user' && JSON.stringify(m.content).includes('回看之前的成图')
   )
+  const assetAt = messages.findLastIndex(
+    (m) => m.role === 'user' && JSON.stringify(m.content).includes('把上上版原图保存到')
+  )
   // Standard mode appends context reminders as user blocks and makes a separate title request.
   const user = messages.findLastIndex(
     (m) => m.role === 'user' && !JSON.stringify(m.content).includes('<system-reminder>')
@@ -87,7 +91,15 @@ const model = createServer(async (req, res) => {
   ) {
     const used = messages.slice(user).filter((m) => m.role === 'tool')
     if (used.length === 0) {
-      for (const tool of ['nai_read', 'nai_generate', 'nai_propose', 'nai_look', 'nai_edit']) {
+      for (const tool of [
+        'nai_read',
+        'nai_generate',
+        'nai_propose',
+        'nai_look',
+        'nai_edit',
+        'nai_tags',
+        'nai_save'
+      ]) {
         if (names.filter((n) => n === tool).length !== 1) errors.push('工具缺失或重复 ' + tool)
       }
       if (workflow && !JSON.stringify(messages).includes('视频分镜助手')) errors.push('工作流人格丢失')
@@ -103,6 +115,50 @@ const model = createServer(async (req, res) => {
       if (!result.includes('"draft":') || !result.includes('"allowed":false'))
         errors.push('未取得画稿或意外允许出图')
       delta.content = '已读取画台，未提交生成。'
+    }
+  } else if (chatOnly && assetAt > directAt && names.includes('nai_read')) {
+    const used = messages.slice(assetAt).filter((m) => m.role === 'tool')
+    const read = String(used[0]?.content ?? '')
+    const target = read.match(/"selected":\{"image":\{"id":"([a-f0-9]{32})"/)?.[1]
+    if (used.length === 1) {
+      if (
+        !read.includes('"allowed":false') ||
+        !target ||
+        !read.includes('"back":2') ||
+        !read.includes('三视图') ||
+        !read.includes('referenceSheet')
+      )
+        errors.push('历史版选择或参考技能未生效 ' + read.slice(0, 175))
+      if (!JSON.stringify(messages.slice(assetAt)).includes('data:image/')) errors.push('未看见指定的历史版')
+    }
+    if (used.length === 2 && !String(used[1].content).includes('blue hair'))
+      errors.push('未查到离线别名 ' + String(used[1].content).slice(0, 160))
+    if (used.length === 3 && !workflow && !String(used[2].content).includes('useCoordinates'))
+      errors.push('原生参考图技能未加载 ' + String(used[2].content).slice(0, 97))
+    if (used.length < (workflow ? 3 : 4)) {
+      const fn = [
+        { name: 'nai_read', arguments: JSON.stringify({ back: 2 }) },
+        { name: 'nai_tags', arguments: JSON.stringify({ query: '蓝发' }) },
+        ...(!workflow
+          ? [{ name: 'skill', arguments: JSON.stringify({ name: 'novelai-reference-sheet' }) }]
+          : []),
+        { name: 'nai_save', arguments: JSON.stringify({ image: target, path: 'art/reference.png' }) }
+      ][used.length]
+      if (!names.includes(fn.name)) {
+        errors.push('未注册 ' + fn.name)
+        delta.content = '已核对原图。'
+      } else {
+        delta = {
+          role: 'assistant',
+          tool_calls: [{ index: 0, id: 'call_' + crypto.randomUUID(), type: 'function', function: fn }]
+        }
+        reason = 'tool_calls'
+      }
+    } else {
+      const saved = String(used.at(-1).content)
+      if (!saved.includes('art/reference.png') || !saved.includes(target))
+        errors.push('原图保存失败 ' + saved.slice(0, 185))
+      delta.content = '已核对原图。'
     }
   } else if (chatOnly && inspectAt > directAt && inspectAt > editAt && names.includes('nai_look')) {
     const since = messages.slice(inspectAt)
@@ -194,6 +250,12 @@ const model = createServer(async (req, res) => {
       errors.push('专用预设未启用')
     if (!used.length && general && !JSON.stringify(messages).includes('当前会话已开启 NovelAI 的 Opus 直出'))
       errors.push('模型决策前缺少本会话直出状态')
+    if (used.length === 1) {
+      const previews = (JSON.stringify(messages.slice(directAt)).match(/data:image\//g) || []).length
+      if (!state.includes('promptGuide') || !state.includes('nai_tags')) errors.push('没有加载提示词指引')
+      if ((follow || quote || edited) && (!state.includes('"vision":"attached"') || previews !== 1))
+        errors.push('迭代出图前未看到目标图 ' + previews)
+    }
     if (used.length && follow && (!imageId || !state.includes('"seed":314159')))
       errors.push('没有读到最近一张的配方')
     if (used.length && edited && !state.includes('"prompt":"observatory, sunset, manual stars, blue mist"'))
@@ -248,7 +310,7 @@ const model = createServer(async (req, res) => {
       if (!String(used[1].content).includes('"synced":true')) errors.push('成图未同步到画稿')
       if (
         !String(used[1].content).includes('"vision":"attached"') ||
-        (current.match(/data:image\//g) || []).length !== 1
+        (current.match(/data:image\//g) || []).length !== (state.includes('"vision":"attached"') ? 2 : 1)
       )
         errors.push('视觉模型未收到单张成图预览 ' + String(used[1].content).slice(-120))
       delta.content = edited
@@ -368,6 +430,9 @@ try {
     writeFileSync(
       join(home, 'profiles/web/cordis.patch.yml'),
       [
+        '- id: workspace-controller',
+        '  config:',
+        '    documentsDirectory: ' + JSON.stringify(home),
         '- insert:',
         ...(workflow
           ? [
@@ -436,7 +501,8 @@ try {
     page.getByText(text, { exact: true }).first().click({ timeout })
   page.setDefaultTimeout(10000)
   await page.goto(url)
-  await click('继续', 7500).catch(() => {})
+  await page.getByRole('button', { name: '继续', exact: true }).first().click({ timeout: 18000 })
+  await page.getByText('预览版说明', { exact: true }).first().waitFor({ state: 'hidden' })
   // DSH shows the account dialog asynchronously when no provider is installed.
   if (manual)
     await page
@@ -603,6 +669,29 @@ try {
     assert.equal(await prompt.inputValue(), 'observatory, sunset, manual stars, blue mist')
     assert.equal(readFileSync(join(home, 'submitted.txt'), 'utf8'), 'direct\n'.repeat(6))
     assert.deepEqual(errors, [])
+    const workspace = join(home, 'deepseek-harness', 'default-workspace')
+    const roots = globSync('sessions/**/session.v4.jsonl.zstd', { cwd: home }).map(
+      (file) =>
+        JSON.parse(
+          zstdDecompressSync(readFileSync(join(home, file)))
+            .toString()
+            .split('\n')[0]
+        ).cwd
+    )
+    assert.ok(
+      roots.some((path) => path && resolve(path) === workspace),
+      '导出测试需要独立的临时工作区'
+    )
+    await send(
+      '我觉得上上版挺好，就用这个。把上上版原图保存到 art/reference.png，再查一下蓝发标签和三视图布局，先别画'
+    )
+    await page.getByText('已核对原图。', { exact: true }).first().waitFor({ timeout: 24000 })
+    assert.deepEqual(errors, [])
+    assert.ok(
+      readFileSync(join(workspace, 'art', 'reference.png')).equals(readFileSync(join(home, 'sample.png'))),
+      '导出必须保留 PNG 原始字节'
+    )
+    assert.equal(readFileSync(join(home, 'submitted.txt'), 'utf8'), 'direct\n'.repeat(6))
     const beforeDraft = requests
     await composer.click()
     await page.keyboard.insertText('保留我正在写的内容')
@@ -716,6 +805,12 @@ try {
       await page.waitForTimeout(500)
       await page.screenshot({ path: '.lab/' + label + '-direct.png' })
       await tail.getByRole('button', { name: '查看成图 星野观测站' }).click()
+      const viewer = page.locator('dialog.ni-viewer:visible')
+      await viewer.locator('img').waitFor()
+      assert.equal(await viewer.evaluate((el) => el.clientWidth), page.viewportSize().width)
+      assert.equal(await viewer.locator('img').evaluate((img) => img.naturalHeight), 1216)
+      await page.screenshot({ path: '.lab/' + label + '-viewer.png' })
+      await viewer.getByRole('button', { name: '参数详情' }).click()
       await desk.locator('.ni-modal').getByRole('button', { name: '复用参数' }).waitFor()
       await desk.locator('.ni-modal').getByText('实际提示词', { exact: true }).waitFor()
       assert.match(await desk.locator('.ni-modal .ni-spec').innerText(), /314159/)
@@ -747,7 +842,7 @@ try {
       assert.ok(vision)
       const sent = requests
       await composer.fill('保留我正在写的内容')
-      await desk.getByRole('button', { name: '查看图像详情' }).click()
+      await desk.getByRole('button', { name: '查看详情', exact: true }).click()
       await desk.getByText('在主对话中引用', { exact: true }).click()
       await desk.getByRole('button', { name: '引用记录' }).click()
       await composer.getByText('图片记录', { exact: true }).first().waitFor()

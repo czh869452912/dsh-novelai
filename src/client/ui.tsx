@@ -49,7 +49,7 @@ export function DirectSwitch({
       disabled={disabled}
       title={
         enabled
-          ? '本会话直接生成并同步画稿，视觉模型会收到成图预览。点击关闭'
+          ? '本会话直接生成并同步画稿，视觉模型在续改前和出图后会收到成图预览。点击关闭'
           : '开启后作画直接生成一张并同步画稿，无需确认。视觉模型会收到成图预览。实际费用以 NovelAI 为准'
       }
       onClick={onClick}

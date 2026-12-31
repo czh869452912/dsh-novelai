@@ -38,12 +38,20 @@
 
 | 方法 | 路径 | 触发方式 |
 | --- | --- | --- |
-| GET | `/ai/generate-image/suggest-tags` | 测试标签服务或手动查词 |
+| GET | `/ai/generate-image/suggest-tags` | 测试标签服务、手动查词、按需联网补全及模型选择联网检索 |
 | GET | `/user/subscription` | 验证令牌、查询或刷新余额、对话直出前核对 Opus 订阅与用量 |
 | POST | `/ai/generate-image` | 对话直出一张文生图，或手动确认文生图、图生图或局部重绘 |
 | POST | `/ai/upscale` | 确认超分 |
 
 参见 [NovelAI 图片 API](https://image.novelai.net/docs/) 和 [DSH 源码](https://github.com/deepseek-ai/deepseek-harness)。第三方接口及模型能力可能变化，先检查 `src/core/recipe.ts` 与 `src/core/protocol.ts` 中的约束和输入输出。
+
+## 迭代与原图交付
+
+- `nai_read` 的文字块含当前画稿、`versions`、`promptGuide` 和目标预览状态。支持图片的模型在续改、点选或对比时收到 DSH 原生图片块，先目标、后比较图，重复目标只附一次。返回的元数据和图片使用同一组 ID。关掉直出后仍可查看文生图。文本模型、附件异常、用户仅要求读参数或无授权的图片不会自动返回预览。
+- `nai_save` 只接受当前主会话生成结果的 ID 或历史偏移。借助 DSH `fs.resolve` 和 `fs.writeBytes` 在会话工作区原子新建 PNG，传入当前沙箱策略和 `createIfAbsent`。不把二进制内容放进工具文本，不调用 shell。工作区由 DSH 管理，可能与宿主启动目录不同。
+- `nai_tags` 和画台共用 `tags` 请求。离线检索按需读取 `assets/tags/danbooru.csv.gz`，保留第三方许可与来源。本地输入防抖 120 ms，可选联网防抖 450 ms，失效请求不再更新候选。
+- 参考图技能同时供 DSH 的 `skills` 注册表和 `nai_read` 使用。用例验证技能中的 JSON 能通过实际协议构建出七个定位项。
+- 自动化导出测试覆盖工作区权限、保留原始字节和不覆盖。临时 Web 配置将 `workspace-controller.documentsDirectory` 指向临时目录，在创建文件前核对会话根目录。
 
 ## 复查安装包
 

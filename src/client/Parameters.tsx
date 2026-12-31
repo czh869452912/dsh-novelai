@@ -31,7 +31,7 @@ export function CharacterPanel() {
   const { d, change } = useDesk()
   const [selected, select] = useState(0)
   const list = d.characters,
-    limit = isV5(d) ? 32 : 6
+    limit = isV5(d) ? 22 : 6
   function update(index: number, patch: Partial<Character>) {
     change({ characters: list.map((v, i) => (i === index ? { ...v, ...patch } : v)) })
   }
@@ -59,7 +59,9 @@ export function CharacterPanel() {
         <div className="ni-empty ni-stack">
           <Users size={28} />
           <h3>把角色和环境分开写</h3>
-          <p>在这里分别描述每个人的外观、服装与动作。场景和光线保留在画面描述里。</p>
+          <p>
+            可单独定位人物、物件或同一角色的不同视角。把共用设定写在画面描述里，在这里填写每一处的动作和细节。
+          </p>
           <button className="ni-soft" onClick={add}>
             <Plus />
             添加角色
@@ -379,6 +381,7 @@ export function ParamsPanel() {
           value={d.guidance}
           onChange={(guidance) => change({ guidance })}
         />
+        <small>通常从 5–6 开始。画面过锐或颜色过浓时，可降低引导值。</small>
         {!fast && <Range label="引导重缩放" value={d.rescale} onChange={(rescale) => change({ rescale })} />}
         <div className="ni-between">
           <span>采样器</span>
