@@ -1,6 +1,6 @@
 # NovelAI 画台
 
-DSH Web 插件 · 0.3.0-beta.1 开发预览 · [使用示例](docs/WORKFLOWS.md) · [工作流接入](docs/DSH-INTEGRATION.md)
+DSH Web 插件 · [v0.3.0](https://github.com/czh869452912/dsh-novelai/releases/tag/v0.3.0) · [使用示例](docs/WORKFLOWS.md) · [工作流接入](docs/DSH-INTEGRATION.md)
 
 在 DSH 主对话说「雨夜的灯塔，横幅，远处一艘渔船」，收到成图后接着说「把雨换成雪，保留机位」。需要自己改提示词、核对参数或手动生成时，再打开 **NovelAI 画台**。
 
@@ -12,7 +12,7 @@ DSH Web 插件 · 0.3.0-beta.1 开发预览 · [使用示例](docs/WORKFLOWS.md)
 
 | 用途 | 入口 |
 | --- | --- |
-| 装进已有的 DSH Web | 用下方命令安装本地预览包，重启 Web 宿主 |
+| 装进已有的 DSH Web | 下载发布包，用下方命令安装，重启 Web 宿主 |
 | 从源码体验完整插件 | 按下方开发步骤安装并构建一次，此后在 Windows 双击 `Start-DSH.cmd` 启动独立 DSH Web |
 | 先看界面和编辑流程 | 双击 `Start-Studio.cmd`，独立画台可手动出图，也能演示方案采纳。这里没有接入 DSH 对话模型 |
 
@@ -20,16 +20,18 @@ DSH Web 插件 · 0.3.0-beta.1 开发预览 · [使用示例](docs/WORKFLOWS.md)
 
 ### 安装到已有 DSH
 
-本预览版使用本地构建的安装包。在源码目录执行下方开发步骤中的 `npm ci` 和 `npm run release`，安装包位于 `release`。[已发布的 0.2.0](https://github.com/czh869452912/dsh-novelai/releases/tag/v0.2.0) 仅支持专用预设的 AI 工具。
+下载 [dsh-novelai-0.3.0.tgz](https://github.com/czh869452912/dsh-novelai/releases/download/v0.3.0/dsh-novelai-0.3.0.tgz) 和 [SHA256SUMS](https://github.com/czh869452912/dsh-novelai/releases/download/v0.3.0/SHA256SUMS)，放在同一目录，无需解压。
 
-在装有官方 `@deepseek-ai/dsh` 的终端中执行。插件安装由 DSH 的包管理器解析运行依赖，首次安装需要联网。
+在已安装官方 `@deepseek-ai/dsh` 的电脑上，从下载目录打开 PowerShell，校验后安装。首次安装需要联网获取运行依赖。
 
 ```powershell
-dsh plugin --profile web add (Resolve-Path .\release\dsh-novelai-0.3.0-beta.1.tgz).Path
+$pkg = (Resolve-Path .\dsh-novelai-0.3.0.tgz).Path
+if ((Get-FileHash $pkg -Algorithm SHA256).Hash -ne ((Get-Content .\SHA256SUMS -Raw) -split '\s+')[0]) { throw 'SHA-256 校验失败' }
+dsh plugin --profile web add $pkg
 dsh web
 ```
 
-如已运行 `dsh web`，在添加插件后重启它。手动移除插件可用 `dsh plugin --profile web remove dsh-novelai`。卸载插件不会替你清理画库。本预览版以 DSH `0.4.0-rc.2` 和 Node.js 24.22.3 验证。旧版宿主的附件功能取决于其接口支持。
+如已运行 `dsh web`，在添加插件后重启它。手动移除插件可用 `dsh plugin --profile web remove dsh-novelai`。卸载插件不会替你清理画库。推荐使用 DSH Web `0.4.0-rc.2` 和 Node.js 24.22.3。旧版宿主的附件功能取决于其接口支持。
 
 ### 在主对话里画
 
@@ -126,6 +128,6 @@ npm run release
 
 `verify` 构建并执行单元、存储、协议和 Chrome 界面测试。`test:dsh` 在临时配置中安装插件，使用本地对话模型和模拟图像服务走通 DSH Web 交互。`test:chat` 验证从空白对话描述画面、连续改图、下载、重载、引用选段、先要方案再选定、画稿同步、视觉回看、手改和对话编辑交替使用及输入草稿保护。浏览器测试默认使用已安装的 Chrome，可设置 `CHANNEL=msedge`。`release` 生成安装包和 SHA-256 校验文件。自动化测试不需要真实的 API Token，不消耗 Anlas。
 
-`test:general` 在标准模式验证读稿、画台迭代、附件草稿与发送。`test:workflow` 在仅定义视频分镜人格的自定义预设里验证同一流程，不连接视频服务。本预览版以 DSH Web 0.4.0-rc.2 为验证基线。
+`test:general` 在标准模式验证读稿、画台迭代、附件草稿与发送。`test:workflow` 在仅定义视频分镜人格的自定义预设里验证同一流程，不连接视频服务。详见 [v0.3.0 验证记录](https://github.com/czh869452912/dsh-novelai/blob/v0.3.0/release/VERIFICATION.md)。
 
 项目结构和请求边界见 [开发说明](docs/DEVELOPMENT.md)。参考工程与示例素材见 [来源说明](NOTICE.md)。此项目为本地第三方插件，与两个参考工程均可独立运行。

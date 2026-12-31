@@ -1,6 +1,6 @@
 {
   "name": "dsh-novelai",
-  "version": "0.3.0-beta.1",
+  "version": "0.3.0",
   "description": "在 DeepSeek Harness 各会话中使用 NovelAI 构图、生成和续画，支持独立画台模式",
   "type": "module",
   "private": true,
