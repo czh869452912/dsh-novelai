@@ -9,6 +9,7 @@ import {
   lockList,
   MAX_SEED,
   medium,
+  mediaIds,
   models,
   opusExceptions,
   opusStatus,
@@ -100,6 +101,8 @@ function drawingReceipt(job: Job, reused: boolean) {
     status: job.status,
     job: job.id,
     reused,
+    draftRev: job.draftRev ?? undefined,
+    synced: image ? job.draftRev != null : undefined,
     message: job.message || (job.status === 'running' ? '已提交，请等待画库更新，不要重复提交' : undefined),
     image,
     model: job.recipe.model,
@@ -131,7 +134,7 @@ export class Studio {
     return {
       ...this.db.state(sid, !!this.key(sid)),
       connection: this.connection(sid),
-      direct: this.direct.has(sid)
+      direct: this.directEnabled(sid)
     }
   }
   async settle() {
@@ -148,11 +151,21 @@ export class Studio {
   takeImage(sid: string, grant: string) {
     const entry = this.vision.get(sid)
     if (!entry || entry.grant !== grant || entry.expires <= Date.now())
-      throw Error('没有有效的看图授权。请作者重新在图片详情中选择「AI 看图」。')
+      throw Error('没有有效的看图授权。请作者重新在图片详情中选择「在主对话中引用」里的「分享预览」。')
     this.vision.delete(sid)
     const image = readPng(this.db.bytes(sid, entry.id))
     const data = thumbnail(image, 768)
     return { id: entry.id, data }
+  }
+  // Uploads, masks and image-derived results still require an explicit share.
+  drawingPreview(sid: string, image?: string) {
+    const id = image ?? this.db.latestDrawing(sid)
+    if (!id) throw Error('当前会话还没有可查看的文生图')
+    const pic = this.db.picture(sid, id)
+    const job = pic.kind === 'result' && pic.job && this.db.history(sid, 0, pic.job)[0]
+    if (!job || job.action !== 'generate' || mediaIds(job.recipe).length)
+      throw Error('这张图需要作者在画台选择「分享预览」，不要尝试从文件或数据库读取')
+    return { id, data: thumbnail(readPng(this.db.bytes(sid, id)), 1280) }
   }
   private preview(sid: string, rev: number, upscale?: string): Preview {
     const { draft } = this.db.desk(sid, rev)
@@ -255,12 +268,17 @@ export class Studio {
     this.db.begin(sid, job, revision, request)
     return this.track(this.submit(sid, job, token, payload))
   }
+  directEnabled(sid: string) {
+    return this.direct.has(sid)
+  }
   directStatus(sid: string, request?: DrawRequest) {
     const permission = this.direct.get(sid)
+    const now = Date.now()
     let reason = ''
-    if (!permission) reason = '作者可在对话输入框旁开启「Opus 直出」'
-    else if (!request || request.time < permission.since || Date.now() - request.time > 600000)
-      reason = '需要作者在当前对话发出新的绘图指令，例如「画一张月下灯塔」或「直接出图，沿用第二份方案」'
+    if (!permission) reason = '本会话未开启「Opus 直出」。需要成图时可在主对话输入框旁开启。'
+    else if (!request) reason = '本轮不适合自动出图。按用户意图回答或提供所需方案，不要索要出图口令。'
+    else if (request.time < permission.since || request.time > now || now - request.time > 600000)
+      reason = '本轮消息已过期或早于直出开启时间，不能追溯生成。'
     const previous = !reason && request ? this.db.chatJob(sid, request.id) : undefined
     if (previous) reason = '本条指令已经提交，不再生成'
     return {
@@ -268,7 +286,11 @@ export class Studio {
       allowed: !reason,
       reason: reason || undefined,
       previous: previous ? drawingReceipt(previous, true) : undefined,
-      limits: '每条明确指令限一张文生图，最多 1,048,576 像素、28 步。沿用锁定项，不会覆盖草稿。'
+      next: !reason
+        ? '绘图、画面描述、选择方案或续改默认用 nai_generate 一次，直接交付成图，不提案、不确认。纯讨论、只要文字、无关任务不生成。'
+        : undefined,
+      limits:
+        '每条消息限一张文生图，最多 1,048,576 像素、28 步。成功后同步可编辑画稿，保留锁定项和等待期间的手动修改。'
     }
   }
   // Only the DSH tool adapter can supply a live request. There is deliberately
@@ -308,14 +330,14 @@ export class Studio {
       steps: medium(recipe) ? 14 : recipe.steps
     }
     const exceptions = opusExceptions(view)
-    if (exceptions.length) throw Error(exceptions.join('、') + '不在 Opus 直出范围，请提交方案让作者预览')
+    if (exceptions.length) throw Error(exceptions.join('、') + '不在 Opus 直出范围，可在画台手动预览并生成')
     const account = await this.api.balance(token).catch((e) => {
       if (e instanceof ProviderError) throw e
       throw Error('无法核实 Opus 额度，本次未出图')
     })
     const coverage = opusStatus(account, view)
     if (!coverage || coverage.warn)
-      throw Error((coverage?.text ?? '未确认有效的 Opus 订阅。') + '请改为提交构图方案')
+      throw Error((coverage?.text ?? '未确认有效的 Opus 订阅。') + '本次未出图，请在画台核对账户。')
     const live = await current()
     signal.throwIfAborted()
     if (live?.id !== request.id || permission !== this.direct.get(sid) || token !== this.key(sid))
@@ -356,7 +378,7 @@ export class Studio {
     const sid = sessionId.parse(session)
     const cmd = command.parse(input)
     if (cmd.op === 'hasDesk') return this.db.stamp(sid) >= 0
-    if (this.db.stamp(sid) < 0) this.db.ensure(sid)
+    if ((cmd.op === 'state' && cmd.known === undefined) || this.db.stamp(sid) < 0) this.db.ensure(sid)
     this.db.timeout()
     switch (cmd.op) {
       case 'state':
@@ -365,7 +387,7 @@ export class Studio {
             unchanged: true,
             configured: !!this.key(sid),
             connection: this.connection(sid),
-            direct: this.direct.has(sid)
+            direct: this.directEnabled(sid)
           }
         break
       case 'save':

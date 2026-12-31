@@ -28,6 +28,8 @@ globalThis.fetch = async (input, init) => {
     return new Response('', { status: 403 })
   const body = JSON.parse(init.body)
   if (body.input.includes('observatory') && body.action === 'generate' && body.parameters.n_samples === 1) {
+    if (body.parameters.scale === 6 && !body.input.includes('manual stars, blue mist'))
+      return new Response('Prompt lost its manual and agent edits', { status: 400 })
     appendFileSync(join(process.env.DSH_HOME, 'submitted.txt'), 'direct\n')
     return respond([
       {

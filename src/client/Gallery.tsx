@@ -12,7 +12,7 @@ import {
   MessageSquarePlus,
   Paperclip,
   Search,
-  Sparkles,
+  Eye,
   Star,
   Upload,
   X,
@@ -21,11 +21,12 @@ import {
 import { actionLabel, canUpscale, modelLabel, type Job, type Picture, type Recipe } from '../core/recipe.js'
 import { filePicker, upload } from './References.js'
 import { Diff, ImportSettings } from './Review.js'
+import { GenerationSpecs, PromptSummary } from './Dialogs.js'
 import { IconButton, ModalBox, PictureImg, download, loadImage, time, useDesk } from './ui.js'
 
 export type Usage = 'source' | 'ref' | 'view' | 'metadata'
 export function Gallery({ pick, close }: { pick?: Usage; close?: () => void }) {
-  const { api, state, view, setSource, addRef, run, modal, note, ask, session } = useDesk()
+  const { api, state, view, setSource, addRef, run, modal, note, session } = useDesk()
   const [filter, filterBy] = useState('all')
   const [search, set] = useState('')
   const [offset, go] = useState(0)
@@ -134,19 +135,19 @@ export function Gallery({ pick, close }: { pick?: Usage; close?: () => void }) {
             wide
             close={() => setComparison(undefined)}
             footer={
-              session.host.ask &&
+              session.host.quote &&
               comparison.a &&
               comparison.b && (
                 <button
                   onClick={() => {
                     setComparison(undefined)
-                    ask({
-                      label: '对比画面',
-                      quoteOnly: true,
-                      body: a.name + ' / ' + b.name,
-                      request: '请比较两张图的生成参数，解释可能造成差异的因素。',
-                      context: 'nai_read image=' + a.id + ' compare=' + b.id + '。仅引用参数，不提供像素。'
-                    })
+                    run(() =>
+                      session.host.quote!({
+                        label: '对比参数',
+                        body: a.name + ' / ' + b.name,
+                        context: 'NovelAI 参数 · nai_read image=' + a.id + ' compare=' + b.id + '，不含图片。'
+                      })
+                    )
                   }}
                 >
                   <MessageSquarePlus />
@@ -338,7 +339,7 @@ export function HistoryBox({ close }: { close: () => void }) {
           <section className="ni-sheet ni-stack ni-tight" key={j.id}>
             <div className="ni-between ni-wrap">
               <b>
-                {j.direct && 'AI 直出 · '}
+                {j.direct && '对话成图 · '}
                 {actionLabel[j.action]} · {status[j.status]}
               </b>
               <small>{time(j.created)}</small>
@@ -386,46 +387,37 @@ export function HistoryBox({ close }: { close: () => void }) {
 }
 
 export function ImageDetail({ p, close }: { p: Picture; close: () => void }) {
-  const { api, d, run, setSource, addRef, ask, session, preview } = useDesk()
+  const { api, d, run, setSource, addRef, session, preview, reuse } = useDesk()
   const [job, set] = useState<Job>()
-  const [importing, edit] = useState(false)
   const [sharing, share] = useState(false)
-  const [question, write] = useState('指出构图和光线最值得改的一处，保留主体，给出修改方案。')
   const [pending, wait] = useState(false)
   const [star, favorite] = useState(p.star)
   useEffect(() => {
     if (p.job) run(async () => set((await api<Job[]>({ op: 'history', id: p.job }))[0]))
   }, [p.id])
   const original =
-    job && job.action !== 'upscale'
-      ? { ...job.recipe, seed: p.seed ?? job.recipe.seed, samples: 1 }
-      : undefined
+    job && job.action !== 'upscale' ? { ...job.recipe, seed: p.seed ?? job.recipe.seed } : undefined
   if (sharing)
     return (
       <ModalBox
-        title="让 AI 看图改稿"
+        title="分享预览到主对话"
         close={close}
         footer={
           <>
             <button onClick={() => share(false)}>返回</button>
             <button
               className="ni-primary"
-              disabled={pending || !question.trim()}
+              disabled={pending}
               onClick={() =>
                 run(async () => {
                   wait(true)
                   try {
                     const { grant } = await api<{ grant: string }>({ op: 'shareForVision', id: p.id })
-                    ask({
-                      label: 'AI 看图',
+                    session.host.quote!({
+                      label: '图片预览',
                       body: p.name,
-                      request: question.trim(),
                       context:
-                        '本轮分享图片，使用 nai_look grant=' +
-                        grant +
-                        ' 和 nai_read image=' +
-                        p.id +
-                        '。如果看图失败，请说明原因。'
+                        '本轮分享 NovelAI 预览 · nai_look grant=' + grant + '，参数见 nai_read image=' + p.id
                     })
                     close()
                   } finally {
@@ -434,8 +426,8 @@ export function ImageDetail({ p, close }: { p: Picture; close: () => void }) {
                 })
               }
             >
-              <Sparkles />
-              分享给当前模型
+              <Eye />
+              插入对话
             </button>
           </>
         }
@@ -445,48 +437,13 @@ export function ImageDetail({ p, close }: { p: Picture; close: () => void }) {
             <PictureImg thumb id={p.id} className="ni-square" name={p.name} />
             <b>{p.name}</b>
           </div>
-          <label>
-            希望 AI 关注什么
-            <textarea
-              aria-label="看图要求"
-              rows={4}
-              maxLength={1000}
-              value={question}
-              onChange={(e) => write(e.target.value)}
-            />
-          </label>
-          <div className="ni-chips">
-            {[
-              '只调整光线，保留人物特征。',
-              '提取画面中的构图与画风，整理为提示词。',
-              '找出画面问题，做两个单变量对照方案。'
-            ].map((q) => (
-              <button key={q} onClick={() => write(q)}>
-                {q}
-              </button>
-            ))}
-          </div>
-          <p className="ni-warning">
-            确认后会请求当前 DSH 对话模型查看这张图。图片副本最长边 768
-            像素，去掉元数据后存入对话附件，可随聊天记录保留和再次发送给模型。使用支持图片的模型可能产生费用。
+          <p>
+            把预览引用放入主对话，补充想问的内容再发送。支持视觉的模型可读取一次最长边 768
+            像素的副本。已去除原图元数据，图片可能随聊天记录保存。
           </p>
-          <small>
-            本次取图权限仅有效一次，10 分钟后失效。新分享会替换尚未使用的权限。不会调用 NovelAI 生成接口。
-          </small>
+          <small>引用在 10 分钟内有效。新的分享会替换上次未使用的授权。</small>
         </div>
       </ModalBox>
-    )
-  if (original && importing)
-    return (
-      <ImportSettings
-        fields={original}
-        label="复用这张图的设置"
-        notices={[
-          '将张数设为 1。' +
-            (p.seed !== null ? '已使用这张图的实际种子。' : '未收到单图种子，将沿用本次请求的起始种子。')
-        ]}
-        close={close}
-      />
     )
   return (
     <ModalBox
@@ -509,7 +466,7 @@ export function ImageDetail({ p, close }: { p: Picture; close: () => void }) {
             用作底图
           </button>
           {original && (
-            <button className="ni-primary" onClick={() => edit(true)}>
+            <button className="ni-primary" onClick={() => reuse(p, original)}>
               <FileInput />
               复用参数
             </button>
@@ -518,96 +475,112 @@ export function ImageDetail({ p, close }: { p: Picture; close: () => void }) {
       }
     >
       <div className="ni-stack">
-        <div className="ni-detail-img">
-          <PictureImg id={p.id} name={p.name} />
-        </div>
-        <div className="ni-between ni-wrap">
-          <small>
-            {p.width} × {p.height} · {time(p.created)}
-            {p.seed !== null ? ' · Seed ' + p.seed : ''}
-          </small>
-          <IconButton
-            icon={Star}
-            label={star ? '取消收藏' : '收藏'}
-            aria-pressed={star}
-            onClick={() =>
-              run(async () => {
-                await session.mutate({ op: 'star', id: p.id, star: !star })
-                favorite(!star)
-              })
-            }
-          />
-        </div>
-        <div className="ni-row ni-wrap">
-          {session.host.ask && (
-            <button className="ni-soft" onClick={() => share(true)}>
-              <Sparkles />
-              AI 看图
-            </button>
-          )}
-          {session.host.attach && (
-            <button
-              disabled={pending}
-              title="将去除元数据的图片放入输入框，发送后模型可见"
-              onClick={() =>
-                run(async () => {
-                  wait(true)
-                  try {
-                    await session.host.attach!(p)
-                    close()
-                  } finally {
-                    wait(false)
-                  }
-                })
-              }
-            >
-              <Paperclip /> 加为附件
-            </button>
-          )}
-          <button
-            onClick={() => {
-              close()
-              addRef(p)
-            }}
-          >
-            <Layers />
-            精确参考
-          </button>
-          <button
-            disabled={!canUpscale(p)}
-            title={canUpscale(p) ? undefined : '超分原图每边至少 32 像素，最多 3,145,728 像素'}
-            onClick={() => {
-              close()
-              preview(p.id)
-            }}
-          >
-            <ZoomIn />
-            超分 2×
-          </button>
-          {session.host.ask && (
-            <button
-              onClick={() => {
-                close()
-                ask({
-                  label: '沿用这张图',
-                  quoteOnly: true,
-                  body: p.name,
-                  request: original
-                    ? '沿用这张图的实际种子和生成参数，按我的要求做一个变体方案。'
-                    : '按我的要求使用这张图，可将它作为底图。',
-                  context: 'nai_read image=' + p.id + '，不包含像素。'
-                })
-              }}
-            >
-              <MessageSquarePlus />
-              引用到对话
-            </button>
-          )}
+        <div className={original ? 'ni-result-overview' : 'ni-stack'}>
+          <div className="ni-detail-img">
+            <PictureImg id={p.id} name={p.name} />
+          </div>
+          <div className="ni-stack">
+            <div className="ni-between ni-wrap">
+              <small>
+                {time(p.created)}
+                {!original && ' · ' + p.width + ' × ' + p.height}
+              </small>
+              <IconButton
+                icon={Star}
+                label={star ? '取消收藏' : '收藏'}
+                aria-pressed={star}
+                onClick={() =>
+                  run(async () => {
+                    await session.mutate({ op: 'star', id: p.id, star: !star })
+                    favorite(!star)
+                  })
+                }
+              />
+            </div>
+
+            {original && <GenerationSpecs d={original} />}
+            <div className="ni-row ni-wrap">
+              <button
+                onClick={() => {
+                  close()
+                  addRef(p)
+                }}
+              >
+                <Layers />
+                精确参考
+              </button>
+              <button
+                disabled={!canUpscale(p)}
+                title={canUpscale(p) ? undefined : '超分原图每边至少 32 像素，最多 3,145,728 像素'}
+                onClick={() => {
+                  close()
+                  preview(p.id)
+                }}
+              >
+                <ZoomIn />
+                超分 2×
+              </button>
+            </div>
+          </div>
         </div>
         {original && (
-          <details>
-            <summary>生成条件与当前画稿的差异</summary>
-            <Diff before={d} after={original} />
+          <>
+            <PromptSummary d={original} />
+            <details>
+              <summary>与当前画稿的差异</summary>
+              <Diff before={d} after={original} />
+            </details>
+          </>
+        )}
+        {(session.host.quote || session.host.attach) && (
+          <details className="ni-share">
+            <summary>在主对话中引用</summary>
+            <div className="ni-row ni-wrap">
+              {session.host.quote && (
+                <button
+                  onClick={() => {
+                    close()
+                    run(() =>
+                      session.host.quote!({
+                        label: original ? '沿用这张图' : '图片记录',
+                        body: p.name,
+                        context: 'NovelAI 图片记录 · nai_read image=' + p.id + '，不含图片。'
+                      })
+                    )
+                  }}
+                >
+                  <MessageSquarePlus />
+                  {original ? '引用参数' : '引用记录'}
+                </button>
+              )}
+
+              {session.host.quote && (
+                <button onClick={() => share(true)}>
+                  <Eye />
+                  分享预览
+                </button>
+              )}
+              {session.host.attach && (
+                <button
+                  disabled={pending}
+                  title="将去除元数据的图片放入输入框，发送后模型可见"
+                  onClick={() =>
+                    run(async () => {
+                      wait(true)
+                      try {
+                        await session.host.attach!(p)
+                        close()
+                      } finally {
+                        wait(false)
+                      }
+                    })
+                  }
+                >
+                  <Paperclip /> 加为附件
+                </button>
+              )}
+            </div>
+            <small>只放入对话草稿，发送时再交给模型。引用记录和参数不含图片。</small>
           </details>
         )}
       </div>

@@ -123,6 +123,66 @@ test('视觉分享限定单会话、单图、单次，无照片元数据，纯�
   await call({ op: 'shareForVision', id: pic.id })
   assert.throws(() => studio.takeImage('A', second.grant))
 })
+test('回看本会话最近或指定文生图，去除元数据，不隐式分享上传、蒙版和衍生图', async (t) => {
+  const original = metadataImage()
+  const { call, studio, save, submit, db, calls } = await setup(t, async () =>
+    Response.json({ images: [{ index: 0, seed: 9, image: original.toString('base64') }] })
+  )
+  const data = []
+  const tool = visionTool(
+    {
+      llm: { resolveModelInfo: async () => ({ inputModalities: ['image'] }) },
+      attachments: {
+        saveImage: async (input) => {
+          data.push(input.data)
+          return {
+            attachmentId: 'stored',
+            bytes: input.data.length,
+            width: 64,
+            height: 64,
+            mediaType: 'image/png'
+          }
+        }
+      }
+    },
+    studio
+  )
+  const ctx = {
+    agent: {
+      session: {
+        id: 'A',
+        header: {},
+        requestHeader: () => ({ config: { model: 'vision', provider: 'test' } })
+      }
+    },
+    signal: new AbortController().signal
+  }
+  await assert.rejects(tool.execute({}, ctx), /还没有/)
+  await save()
+  const first = (await submit()).images[0]
+  await save({ title: 'second' }, 1)
+  const last = (await submit(2)).images[0]
+  const source = db.upload('A', 'source', png())
+  const mask = db.upload('A', 'mask', png(), true)
+  await save({ source: source.id }, 2)
+  const derived = (await submit(3)).images[0]
+  assert.equal((await tool.execute({}, ctx)).image, last.id)
+  const selected = await tool.execute({ image: first.id }, ctx)
+  assert.equal(selected.image, first.id)
+  assert.equal(tool.output.render({}, selected)[1].attachment.attachmentId, 'stored')
+  assert.deepEqual(await pngText(data[0]), {})
+  assert.deepEqual(readPng(data[0]).data, readPng(original).data)
+  for (const pic of [source, mask, derived])
+    await assert.rejects(tool.execute({ image: pic.id }, ctx), /分享预览/)
+  await assert.rejects(tool.execute({ image: first.id, grant: 'grant' }, ctx), /请选择/)
+  const foreign = { ...ctx, agent: { session: { ...ctx.agent.session, id: 'B' } } }
+  await assert.rejects(tool.execute({ image: first.id }, foreign), /找不到/)
+  await assert.rejects(tool.execute({}, { ...ctx, parent: {} }), /主对话/)
+  assert.equal(data.length, 2)
+  assert.equal(calls.length, 3)
+  const grant = await call({ op: 'shareForVision', id: derived.id })
+  assert.equal((await tool.execute(grant, ctx)).image, derived.id)
+})
 // A single stored entry, with independently constructed local and central headers.
 function zip(data, name = 'image_0.png', crc = crc32(data)) {
   const file = Buffer.from(name),

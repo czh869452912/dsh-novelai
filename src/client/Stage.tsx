@@ -23,8 +23,7 @@ export function Stage({
   pickSample,
   loadSample,
   expand,
-  expanded,
-  excerpt
+  expanded
 }: {
   picture?: Picture
   select: (v?: Picture) => void
@@ -33,9 +32,8 @@ export function Stage({
   loadSample: () => void
   expand: () => void
   expanded: boolean
-  excerpt: (text: string) => void
 }) {
-  const { d, api, state, session, run, modal, choose, view, setSource, note } = useDesk()
+  const { d, api, state, session, run, modal, choose, view, reuse, setSource, note } = useDesk()
   const [zoom, setZoom] = useState(1)
   const [over, hover] = useState('')
   const v = examples[sample]
@@ -56,7 +54,7 @@ export function Stage({
               : picture.kind === 'upload'
                 ? '导入原图'
                 : job?.direct
-                  ? 'AI 直出'
+                  ? '对话成图'
                   : '生成结果'}
           </b>
           <small className="ni-mono">
@@ -89,13 +87,12 @@ export function Stage({
       </div>
       <div
         className={'ni-viewport' + (over ? ' ni-over' : '')}
-        aria-label="拖入图片或文本选段"
+        aria-label="拖入图片"
         onDragOver={(e) => {
-          const files = e.dataTransfer.types.includes('Files')
-          if (!files && !e.dataTransfer.types.includes('text/plain')) return
+          if (!e.dataTransfer.types.includes('Files')) return
           e.preventDefault()
           e.dataTransfer.dropEffect = 'copy'
-          hover(files ? '松开以导入图片' : '松开以摘录文字，用于选段配图')
+          hover('松开以导入图片')
         }}
         onDragLeave={() => hover('')}
         onDrop={(e) => {
@@ -108,10 +105,6 @@ export function Stage({
               select(pic)
               note('已导入画库，可选作底图或参考图')
             })
-          else {
-            const text = e.dataTransfer.getData('text/plain').trim()
-            if (text) excerpt(text)
-          }
         }}
       >
         <div className="ni-stage-inner" style={{ width: zoom * 100 + '%', height: zoom * 100 + '%' }}>
@@ -180,11 +173,16 @@ export function Stage({
                 })
               }
             />
-            <button onClick={() => setSource(picture)}>
-              <ImagePlus />
-              用作底图
-            </button>
-            <IconButton icon={Expand} label="查看详情与复用参数" onClick={() => view(picture)} />
+            {job?.direct && job.draftRev !== state.rev ? (
+              <button className="ni-soft" onClick={() => reuse(picture, job.recipe)}>
+                <FileInput /> 复用参数
+              </button>
+            ) : (
+              <button onClick={() => setSource(picture)}>
+                <ImagePlus /> 用作底图
+              </button>
+            )}
+            <IconButton icon={Expand} label="查看详情" onClick={() => view(picture)} />
           </>
         ) : (
           <button className="ni-sample-action" onClick={loadSample}>

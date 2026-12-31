@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   AlertCircle,
-  ArrowUpRight,
   Check,
   ChevronRight,
   Download,
@@ -11,7 +10,7 @@ import {
   Sparkles
 } from 'lucide-react'
 import { remote } from '../dsh/contract.js'
-import { modelLabel, type AiReference, type JobStatus, type Picture, type Rpc } from '../core/recipe.js'
+import { modelLabel, type ChatReference, type JobStatus, type Picture, type Rpc } from '../core/recipe.js'
 import { App, Logo } from './App.js'
 import { explain, Session } from './session.js'
 import { DirectSwitch, download, loadImage, PictureImg } from './ui.js'
@@ -28,14 +27,12 @@ export const inject = [
 ]
 type Dispose = () => void
 type Composer = {
-  state: { getSnapshot: () => { draft: string; attachmentIds: readonly string[]; phase: string } }
+  state: { getSnapshot: () => { phase: string } }
   insertQuote: (
     text: string,
     display: { label: string; title: string; detail: string; body: string }
   ) => boolean
-  setDraft: (text: string) => void
   addAttachments?: (ids: readonly string[]) => boolean
-  submit: (mode?: undefined, source?: 'click') => void
   focus: () => void
 }
 type DraftAttachment = { id: string; kind: string }
@@ -69,12 +66,10 @@ type HostContext = {
     register: (config: object, view: React.ComponentType<SlotProps>) => Dispose
   }
 }
-type SessionList = { byId: Record<string, { projectionValues?: { agentPreset?: string } }> }
 type SlotProps = {
   turn?: { data: Map<string, Card[]>; end?: { seq: number } }
   seq?: number
   sessionId: string
-  useSessions?: (select: (state: SessionList) => string | undefined) => string | undefined
   phase?: string
   block?: { isError?: boolean; content?: { type: string; text?: string }[] }
   inspect?: () => void
@@ -85,8 +80,6 @@ type Receipt = {
   status?: JobStatus
   image?: Picture
   model?: string
-  seed?: number
-  steps?: number
 }
 function receipt(block: SlotProps['block']): Receipt | undefined {
   try {
@@ -100,8 +93,8 @@ function receipt(block: SlotProps['block']): Receipt | undefined {
     return undefined
   }
 }
-type Card = { id: string; title: string; reason: string; seq: number; image?: Picture; desk?: boolean }
-const toolNames = ['nai_read', 'nai_propose', 'nai_generate', 'nai_look']
+type Card = { id: string; title: string; reason: string; seq: number; image?: Picture }
+const toolNames = ['nai_read', 'nai_propose', 'nai_edit', 'nai_generate', 'nai_look']
 type Event = {
   type: string
   seq: number
@@ -121,7 +114,8 @@ const cardEvents = {
     const id = String(event.data.turn)
     if (event.type === 'turn/start') return { id, role: 'start' }
     if (
-      (event.type === 'tool/call' && toolNames.includes(event.data.name ?? '')) ||
+      (event.type === 'tool/call' &&
+        (event.data.name === 'nai_propose' || event.data.name === 'nai_generate')) ||
       event.type === 'tool/result'
     )
       return { id, role: 'update' }
@@ -132,14 +126,7 @@ const cardEvents = {
   },
   update({ state }: { state: Turn }, { event }: { event: Event }) {
     if (event.type === 'tool/call') {
-      const hasResultCard = event.data.name === 'nai_propose' || event.data.name === 'nai_generate'
-      return {
-        ...state,
-        calls: hasResultCard ? [...state.calls, String(event.data.callId)] : state.calls,
-        cards: state.cards.length
-          ? state.cards
-          : [{ id: 'desk', title: '查看画台', reason: 'NovelAI', seq: event.seq, desk: true }]
-      }
+      return { ...state, calls: [...state.calls, String(event.data.callId)] }
     }
     const block = event.data.message
     if (!block || block.isError || !state.calls.includes(String(block.source?.callId))) return state
@@ -151,21 +138,16 @@ const cardEvents = {
         title: pic.name,
         seq: event.seq,
         image: pic,
-        reason: [
-          modelLabel(result.model ?? ''),
-          pic.width + ' × ' + pic.height,
-          result.steps + ' 步',
-          'Seed ' + result.seed
-        ].join(' · ')
+        reason: [modelLabel(result.model ?? ''), pic.width + ' × ' + pic.height].filter(Boolean).join(' · ')
       }
-      return { ...state, cards: [...state.cards.filter((c) => !c.desk), card] }
+      return { ...state, cards: [...state.cards, card] }
     }
     const ideas = result?.ideas
     if (!ideas?.length) return state
     const fresh = ideas
       .filter((i) => !state.cards.some((c) => c.id === i.id))
       .map((i) => ({ id: i.id, title: i.title, reason: i.reason, seq: event.seq }))
-    return fresh.length ? { ...state, cards: [...state.cards.filter((c) => !c.desk), ...fresh] } : state
+    return fresh.length ? { ...state, cards: [...state.cards, ...fresh] } : state
   },
   buildLocationData({ state }: { state?: Turn }, scope: string, previous?: { value: Card[] }) {
     if (scope !== 'turn' || !state?.cards.length) return null
@@ -174,31 +156,20 @@ const cardEvents = {
       : { kind: 'turn', turn: state.turn, key, value: state.cards }
   }
 }
-export function composerReference(ctx: HostContext, sid: string, ref: AiReference) {
+export function composerReference(ctx: HostContext, sid: string, ref: ChatReference) {
   const scope = ctx.sessions.scope(sid)
   const input = scope?.get('conversation')?.input.for(scope)
   if (!input) throw Error('对话尚未就绪，请先打开当前会话')
   const current = input.state.getSnapshot()
   if (current.phase !== 'plain') throw Error('当前输入框正在处理消息，请稍后重试')
-  // Never send a pre-existing draft, attachment, or unrelated user selection.
+  // Reference only. The composer owns all message text and every submit.
   const summary = { label: ref.label, title: ref.label, detail: 'NovelAI 画台', body: ref.body }
-  const empty = current.draft === '' && !current.attachmentIds.length
-  if (!ref.quoteOnly && empty) {
-    input.setDraft(ref.request)
-    if (ref.context && !input.insertQuote(ref.context, summary))
-      throw Error('无法插入图片引用，请重新打开图片分享')
-    input.submit(undefined, 'click')
-    return 'sent' as const
-  }
-  if (ref.prefill && empty) input.setDraft(ref.prefill)
-  if (!input.insertQuote([ref.request, ref.context].filter(Boolean).join('\n'), summary))
-    throw Error('未能插入引用，请在可编辑时重试')
+  if (!input.insertQuote(ref.context, summary)) throw Error('未能插入引用，请在可编辑时重试')
   if (ctx.sidebarRight.isFullscreen()) {
     ctx.sidebarRight.exitFullscreen()
     if (ctx.sidebarRight.isFullscreen()) ctx.sidebarRight.toggleExpanded()
   }
   input.focus()
-  return 'quoted' as const
 }
 
 // DSH Web's draft factory is version-dependent. Stage a browser-only image,
@@ -255,7 +226,7 @@ export async function apply(context: HostContext) {
           ctx.conversation.createDrafts && ctx.conversation.releaseDraftAttachments
             ? (picture) => attachPicture(ctx, sid, rpc, picture)
             : undefined,
-        ask: (ref) => composerReference(ctx, sid, ref)
+        quote: (ref) => composerReference(ctx, sid, ref)
       })
       sessions.set(sid, value)
       return value
@@ -263,87 +234,59 @@ export async function apply(context: HostContext) {
     function Surface(props: SlotProps) {
       return <App key={props.sessionId} session={get(props.sessionId)} />
     }
-    function EntryButton({ sid }: { sid: string }) {
+    function Controls({ sid }: { sid: string }) {
       const session = get(sid)
-      const { data, busy } = useSyncExternalStore(session.subscribe, session.snapshot)
+      const { data, busy } = useSyncExternalStore(session.subscribeDock, session.snapshot)
       const [error, setError] = useState('')
-      const count = data?.proposals.length || 0
+      const [pending, setPending] = useState(false)
+      async function toggle() {
+        setError('')
+        setPending(true)
+        try {
+          if (!data) await session.refresh()
+          const state = session.snapshot()
+          if (!state.data) throw Error(state.error || '请稍后重试')
+          if (!state.data.configured) {
+            session.showConnection()
+            ctx.sidebarRight.openTab('novelai')
+          } else if (!data && state.data.direct) {
+            // A second window already enabled this session while it was dormant.
+            return
+          } else {
+            await session.mutate({ op: 'direct', enabled: !data?.direct })
+          }
+        } catch (e) {
+          setError(explain(e))
+        } finally {
+          setPending(false)
+        }
+      }
       return (
         <div className="ni-dock">
-          <DirectSwitch
-            disabled={!data || busy}
-            enabled={data?.direct}
-            onClick={() => {
-              setError('')
-              if (!data?.configured) {
-                session.showConnection()
+          <div className="ni-controls" role="group" aria-label="NovelAI">
+            <button
+              type="button"
+              className="ni-host-entry"
+              title="打开画台，编辑提示词、查看画库和手动生成"
+              onClick={async () => {
+                await session.syncForOpen()
                 ctx.sidebarRight.openTab('novelai')
-                return
-              }
-              void session.mutate({ op: 'direct', enabled: !data.direct }).catch((e) => setError(explain(e)))
-            }}
-          />
-          <button
-            type="button"
-            className="ni-host-entry"
-            onClick={() => {
-              if (count) session.showIdea(data!.proposals[0].id)
-              ctx.sidebarRight.openTab('novelai')
-            }}
-          >
-            <Logo />
-            <b>打开画台</b>
-            {count > 0 && <span>{count} 个方案</span>}
-            {data?.jobs[0]?.status === 'running' && <LoaderCircle className="ni-spin" />}
-            <ArrowUpRight />
-          </button>
+              }}
+            >
+              <Logo />
+              NovelAI 画台
+              {data?.jobs[0]?.status === 'running' && <LoaderCircle className="ni-spin" />}
+            </button>
+            <DirectSwitch disabled={busy || pending} enabled={data?.direct} onClick={toggle} />
+          </div>
           {error && <small role="alert">{error}</small>}
         </div>
       )
     }
-    // A dormant conversation needs neither a draft nor a polling loop.
-    function QuickEntry({ sid }: { sid: string }) {
-      const session = get(sid)
-      const [active, setActive] = useState(!!session.snapshot().data)
-      useEffect(() => {
-        if (active) return
-        let disposed = false
-        const unsubscribe = session.onReady(() => setActive(true))
-        void session.host
-          .rpc<boolean>({ op: 'hasDesk' })
-          .then((found) => {
-            if (!disposed && found) setActive(true)
-          })
-          .catch(() => {})
-        return () => {
-          disposed = true
-          unsubscribe()
-        }
-      }, [active, session])
-      if (active) return <EntryButton sid={sid} />
-      return (
-        <button
-          type="button"
-          className="ni-host-entry"
-          title="打开画台，设置本会话的 Opus 直出"
-          onClick={() => {
-            setActive(true)
-            ctx.sidebarRight.openTab('novelai')
-          }}
-        >
-          <Logo /> NovelAI
-        </button>
-      )
+    function Entry({ sessionId }: SlotProps) {
+      return <Controls key={sessionId} sid={sessionId} />
     }
-    function Entry({ sessionId, useSessions }: SlotProps) {
-      const preset = useSessions?.((state) => state.byId[sessionId]?.projectionValues?.agentPreset)
-      return preset === 'novelai' ? (
-        <EntryButton key={sessionId} sid={sessionId} />
-      ) : (
-        <QuickEntry key={sessionId} sid={sessionId} />
-      )
-    }
-    function Call({ sessionId, phase, block, inspect, tool }: SlotProps & { tool: string }) {
+    function Call({ phase, block, inspect, tool }: SlotProps & { tool: string }) {
       const done = phase === 'result',
         failed = done && block?.isError
       const result = done && !failed ? receipt(block) : undefined
@@ -368,12 +311,14 @@ export async function apply(context: HostContext) {
             )}
             <strong>
               {generate
-                ? 'AI 直出'
+                ? 'NovelAI 绘图'
                 : propose
                   ? '构图方案'
                   : tool === 'nai_look'
-                    ? '查看分享图片'
-                    : '读取画稿'}
+                    ? '查看图片'
+                    : tool === 'nai_edit'
+                      ? '修改提示词'
+                      : '读取画稿'}
             </strong>
             <span>
               {failed
@@ -392,33 +337,8 @@ export async function apply(context: HostContext) {
                         ? '已读取'
                         : 'v' + (result?.base ?? '–')}
             </span>
-            <button
-              onClick={() => {
-                if (generate && result?.image) get(sessionId).showImage(result.image)
-                ctx.sidebarRight.openTab('novelai')
-              }}
-            >
-              查看画台
-            </button>
             {inspect && <button onClick={inspect}>详情</button>}
           </div>
-          {propose &&
-            result?.ideas?.map((idea) => (
-              <button
-                key={idea.id}
-                onClick={() => {
-                  get(sessionId).showIdea(idea.id)
-                  ctx.sidebarRight.openTab('novelai')
-                }}
-              >
-                <Sparkles />
-                <span>
-                  <b>{idea.title}</b>
-                  <small>{idea.reason}</small>
-                </span>
-                <ChevronRight />
-              </button>
-            ))}
         </div>
       )
     }
@@ -435,7 +355,7 @@ export async function apply(context: HostContext) {
               id: 'novelai',
               order: 29,
               title: () => 'NovelAI 画台',
-              description: () => '对话直出、审阅方案与生成插画'
+              description: () => '手动编辑提示词与参数、查看成图和画库'
             }
           ]
         }),
@@ -448,6 +368,17 @@ export async function apply(context: HostContext) {
       const [working, setWorking] = useState(false)
       const cover = useRef<HTMLButtonElement>(null)
       const [visible, setVisible] = useState(false)
+      useEffect(() => {
+        // Update an already-open desk immediately when a new result appears.
+        // Older replayed cards do not move the canvas or trigger another save.
+        const latest = session.snapshot().data?.jobs[0]
+        if (
+          !latest ||
+          latest.created < picture.created ||
+          (latest.id === picture.job && latest.status === 'running')
+        )
+          void session.refresh()
+      }, [session, picture.id])
       useEffect(() => {
         const observer = new IntersectionObserver(
           (entries) => {
@@ -478,6 +409,7 @@ export async function apply(context: HostContext) {
             className="ni-drawing-cover"
             ref={cover}
             aria-label={'查看成图 ' + picture.name}
+            title="查看生成参数与提示词"
             onClick={() =>
               act(async () => {
                 const current = await rpc<Picture>({ op: 'picture', id: picture.id })
@@ -506,9 +438,6 @@ export async function apply(context: HostContext) {
                     composerReference(ctx, sid, {
                       label: '沿用这张图',
                       body: picture.name,
-                      quoteOnly: true,
-                      prefill: session.snapshot().data?.direct ? '再画一张，' : undefined,
-                      request: '沿用这张图的生成参数和实际种子。',
                       context: 'nai_read image=' + picture.id + '，仅引用参数。'
                     })
                   })
@@ -550,7 +479,7 @@ export async function apply(context: HostContext) {
               <button
                 key={card.id}
                 onClick={() => {
-                  if (!card.desk) get(sessionId).showIdea(card.id)
+                  get(sessionId).showIdea(card.id)
                   ctx.sidebarRight.openTab('novelai')
                 }}
               >

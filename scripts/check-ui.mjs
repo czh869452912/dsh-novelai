@@ -75,7 +75,7 @@ async function fit(tag) {
   const bad = await page.evaluate(() =>
     Array.from(
       document.querySelectorAll(
-        '.nai,.ni-work,.ni-editor,.ni-panel,.ni-title,.ni-tabs,.ni-footer,.ni-quick,.ni-stack,.ni-row,.ni-bar,.ni-frames,.ni-modal-body,.ni-modal-foot,.ni-grid,.ni-brief,.ni-nav,.ni-stage-bar,.ni-between'
+        '.nai,.ni-work,.ni-editor,.ni-panel,.ni-title,.ni-tabs,.ni-footer,.ni-quick,.ni-stack,.ni-row,.ni-bar,.ni-frames,.ni-modal-body,.ni-modal-foot,.ni-grid,.ni-nav,.ni-stage-bar,.ni-between'
       )
     )
       .filter((e) => e.clientWidth && e.scrollWidth > e.clientWidth + 3)
@@ -99,7 +99,7 @@ async function selectTab(name) {
 async function generate() {
   await click(/预览并生成/)
   await click('查询 Anlas 余额')
-  await wait('局部重绘可能消耗 Anlas，请确认设置。')
+  await wait('局部重绘、多张输出可能消耗 Anlas，请确认设置。')
   assert.equal(calls.length, 0)
   await click(/确认生成 \d+ 张/)
   await page
@@ -110,7 +110,10 @@ async function generate() {
 }
 try {
   await page.goto(app.url)
-  await wait('AI 构图')
+  await input('画面描述').waitFor()
+  assert.equal(await page.locator('.ni-brief, .ni-direct-panel, .ni-opus').count(), 0)
+  assert.equal(await page.getByLabel('创作构想').count(), 0)
+  assert.equal(await page.getByText(/AI 润色|让 AI 构图|复制构图请求/).count(), 0)
   await fit('desktop')
   await shot('web-light')
   await click('切换夜间')
@@ -129,6 +132,7 @@ try {
   await click('缩小')
   await click('收起画布')
   await selectTab('角色')
+  assert.equal(await page.getByText('让 AI 拆分角色').count(), 0)
   await click('添加角色')
   await input('角色名').fill('林岚')
   await input('角色描述').fill('woman, red coat')
@@ -142,6 +146,7 @@ try {
   await input('高度').fill('128')
   await input('步数').fill('17')
   await input('种子').fill('23')
+  await page.locator('.ni-panel .ni-seg').getByRole('button', { name: '2', exact: true }).click()
   await fit('settings')
   await shot('web-settings')
   await selectTab('参考图')
@@ -187,6 +192,7 @@ try {
   assert.equal(calls[0].action, 'infill')
   assert.equal(calls[0].parameters.width, 128)
   assert.equal(calls[0].parameters.steps, 17)
+  assert.equal(calls[0].parameters.n_samples, 2)
   assert.ok(calls[0].parameters.mask)
   assert.equal(calls.length, 1)
   await size(320, 680)
@@ -214,6 +220,14 @@ try {
   await wait('局部重绘 · 已完成')
   await page.locator('.ni-modal .ni-image-btn').first().click()
   await wait('下载 PNG')
+  await page.locator('.ni-result-overview .ni-spec').waitFor()
+  await wait('实际提示词')
+  await wait('实际排除词')
+  const info = await page.locator('.ni-spec').innerText()
+  assert.match(info, /17 步/)
+  assert.match(info, /128 × 128 · 2 张/)
+  assert.match(info, /1000000000/)
+  await fit('result details')
   await click('关闭')
   await click('移除蒙版')
   await selectTab('画面')
@@ -229,6 +243,7 @@ try {
   await click('保存片段')
   await wait('试验光线')
   await click('关闭')
+  await page.locator('.ni-nav').getByText('方案', { exact: true }).click()
   await click('体验方案审阅')
   await click('载入两份示例方案')
   await wait('示例 · 山谷远景')
@@ -257,7 +272,7 @@ try {
   await click('对比参数')
   await wait('生成参数对比')
   await click('关闭')
-  await page.locator('.ni-nav').getByText('创作', { exact: true }).click()
+  await page.locator('.ni-nav').getByText('画稿', { exact: true }).click()
   await selectTab('参数')
   assert.equal(await input('宽度').inputValue(), '128')
   await page.getByTitle('画稿版本').click()
@@ -275,33 +290,15 @@ try {
   await page.reload()
   await input('画面描述').waitFor()
   assert.equal(await input('画面描述').inputValue(), 'cottage')
-  const excerpt = '风雪里，远处塔楼最后一盏灯熄灭了。'
-  const dataTransfer = await page.evaluateHandle((text) => {
-    const dt = new DataTransfer()
-    dt.setData('text/plain', text)
-    return dt
-  }, excerpt)
-  const area = page.locator('.ni-viewport')
-  await area.dispatchEvent('dragover', { dataTransfer })
-  await area.dispatchEvent('drop', { dataTransfer })
-  await click('放入创作构想')
-  await page.locator('.ni-modal').waitFor({ state: 'detached' })
-  assert.equal(await input('创作构想').inputValue(), excerpt)
-  assert.equal(await input('画面描述').inputValue(), 'cottage')
-  assert.equal(await input('构图方式').inputValue(), 'excerpt')
-  await input('构图方式').selectOption('compare')
-  assert.equal(await button('2 个方案').first().getAttribute('aria-pressed'), 'true')
-  assert.ok(await button('1 个方案').first().isDisabled())
   await size(320, 640)
-  await fit('compare direction')
-  await page
-    .locator('.ni-version')
-    .filter({ hasText: /^v\d+$/ })
-    .waitFor()
+  await fit('manual editor')
+  await click('查看实际提示词')
+  assert.match(await page.locator('.ni-modal').innerText(), /cottage/)
+  await click('关闭')
   assert.equal(calls.length, 1)
   assert.deepEqual(issues, [])
   console.log(
-    'Chrome · 320–1440 px · themes, roles, mask, preview, mock generation, tags, snippets, merge, gallery, persistence, drag excerpt OK'
+    'Chrome · 320–1440 px · themes, roles, mask, preview, mock generation, tags, snippets, merge, gallery, persistence, prompt and result details OK'
   )
 } catch (e) {
   console.error(issues)

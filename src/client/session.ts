@@ -1,8 +1,8 @@
-import type { AiReference, Group, Picture, Recipe, Rpc, StudioState } from '../core/recipe.js'
+import type { ChatReference, Group, Picture, Recipe, Rpc, StudioState } from '../core/recipe.js'
 import { diff } from '../core/recipe.js'
 export type Host = {
   rpc: Rpc
-  ask?: (ref: AiReference) => 'sent' | 'quoted'
+  quote?: (ref: ChatReference) => void
   attach?: (picture: Picture) => Promise<void>
   demo?: boolean
 }
@@ -20,10 +20,26 @@ export const explain = (error: unknown) => (error instanceof Error ? error.messa
 // Serialize writes here, keeping any keystrokes entered after a save started.
 export class Session {
   private ready = new Set<() => void>()
-  onReady(listener: () => void) {
-    if (this.state.data) listener()
-    else this.ready.add(listener)
-    return () => this.ready.delete(listener)
+  // Render the same controls in every preset without creating a draft or
+  // polling until the user opens the desk, enables Opus, or has existing data.
+  readonly subscribeDock = (listener: () => void) => {
+    if (this.state.data) return this.subscribe(listener)
+    let unsubscribe: (() => void) | undefined
+    const activate = () => {
+      if (!this.ready.delete(activate)) return
+      unsubscribe = this.subscribe(listener)
+    }
+    this.ready.add(activate)
+    void this.host
+      .rpc<boolean>({ op: 'hasDesk' })
+      .then((found) => {
+        if (found) activate()
+      })
+      .catch(() => {})
+    return () => {
+      this.ready.delete(activate)
+      unsubscribe?.()
+    }
   }
   private listeners = new Set<() => void>()
   private state: Snapshot = { dirty: false, error: '', busy: false }
@@ -35,7 +51,7 @@ export class Session {
   private saving?: Promise<void>
   private writing?: Promise<StudioState>
   private refreshId = 0
-  private polling = false
+  private refreshing?: Promise<void>
   constructor(readonly host: Host) {}
   readonly snapshot = () => this.state
   readonly subscribe = (listener: () => void) => {
@@ -76,13 +92,19 @@ export class Session {
     }
     for (const fn of this.listeners) fn()
   }
+  // The dock may still have the snapshot from before the last tool result.
+  // Wait for a fresh read before exposing its picture and reuse action.
+  async syncForOpen() {
+    if (this.refreshing) await this.refreshing
+    await this.refresh()
+  }
   showIdea(id: string) {
     this.set({ focus: { kind: 'idea', id, n: ++this.focusSeq } })
-    void this.refresh()
+    void this.syncForOpen()
   }
   showImage(picture: Picture) {
     this.set({ focus: { kind: 'image', picture } })
-    void this.refresh()
+    void this.syncForOpen()
   }
   showConnection() {
     this.set({ focus: { kind: 'connection' } })
@@ -91,10 +113,20 @@ export class Session {
     if (this.state.focus) this.set({ focus: undefined })
   }
   async refresh(discard = false) {
-    if (this.state.busy || (!discard && (this.state.dirty || this.polling)) || this.saving) return
+    if (this.state.busy || (!discard && this.state.dirty) || this.saving) return
+    // A first click on the switch may coincide with the dock's initial read.
+    if (!discard && this.refreshing) return this.refreshing
     if (discard) clearTimeout(this.saveTimer)
+    const pending = this.loadState(discard)
+    this.refreshing = pending
+    try {
+      await pending
+    } finally {
+      if (this.refreshing === pending) this.refreshing = undefined
+    }
+  }
+  private async loadState(discard: boolean) {
     const seq = ++this.refreshId
-    this.polling = true
     try {
       const result = await this.host.rpc<
         StudioState | ({ unchanged: true } & Pick<StudioState, 'configured' | 'connection' | 'direct'>)
@@ -118,8 +150,6 @@ export class Session {
       } else this.set({ data: result, dirty: false, error: '' })
     } catch (e) {
       if (seq === this.refreshId) this.set({ error: explain(e) })
-    } finally {
-      this.polling = false
     }
   }
   change(patch: Partial<Recipe>, locks?: Group[], label = '手动编辑') {
@@ -150,7 +180,13 @@ export class Session {
         try {
           const saved = await this.host.rpc({ op: 'save', draft, locks, rev, label: this.label })
           if (this.changes === seq) this.set({ data: saved, dirty: false, error: '' })
-          else this.set({ data: { ...saved, draft: this.state.data.draft, locks: this.state.data.locks } })
+          else {
+            // Preserve subsequent keystrokes without losing fields synchronized
+            // from a just-completed generation by the server.
+            const local = this.state.data
+            const patch = Object.fromEntries(diff(draft, local.draft).map((k) => [k, local.draft[k]]))
+            this.set({ data: { ...saved, draft: { ...saved.draft, ...patch }, locks: local.locks } })
+          }
         } catch (e) {
           this.set({ error: explain(e) })
           throw e

@@ -13,7 +13,6 @@ export function sampleRecipe(index: number): Recipe {
   return {
     ...emptyRecipe(),
     title: v.name,
-    brief: '夜色里的山顶有一间木质观星台，窗内亮着暖灯。银河横贯天空，四周是安静的草坡。',
     prompt:
       'scenery, no humans, a small wooden observatory on a grassy hill, telescope, starry night, warm window light, peaceful atmosphere, anime background art',
     model: v.model,

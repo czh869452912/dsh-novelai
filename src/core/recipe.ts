@@ -60,6 +60,7 @@ function refTypesKeys() {
 // Save incomplete work. Check all coupled conditions again just before preparing a request.
 export const recipe = z.strictObject({
   title: z.string().max(100),
+  // Retain notes saved by earlier versions without exposing a second chat editor.
   brief: z.string().max(4000),
   model: z.enum(models),
   effort: z.enum(['high', 'medium']),
@@ -295,6 +296,7 @@ export type JobStatus = 'running' | 'success' | 'partial' | 'failed' | 'unknown'
 export type Job = {
   id: string
   direct?: boolean
+  draftRev?: number | null
   action: keyof typeof actionLabel
   status: JobStatus
   created: number
@@ -332,14 +334,10 @@ export type Preview = {
   recipe: Recipe
   expires: number
 }
-export type AiReference = {
+export type ChatReference = {
   label: string
   body: string
-  request: string
-  quoteOnly?: boolean
-  prefill?: string
-  context?: string
-  direct?: boolean
+  context: string
 }
 export type Balance = {
   active: boolean

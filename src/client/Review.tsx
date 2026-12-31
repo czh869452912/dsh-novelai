@@ -7,15 +7,12 @@ import {
   MessageSquarePlus,
   RotateCcw,
   Sparkles,
-  Trash2,
-  WandSparkles
+  Trash2
 } from 'lucide-react'
 import {
   diff,
   fieldNames,
   lockedKeys,
-  medium,
-  mediaIds,
   modelLabel,
   refTypes,
   samplers,
@@ -113,7 +110,7 @@ function chooseKeys(list: Field[], key: Field) {
   return list.includes(key) ? list.filter((k) => k !== key) : [...list, key]
 }
 function Idea({ idea }: { idea: Candidate }) {
-  const { d, state, session, run, page, ask, note, busy } = useDesk()
+  const { d, state, session, run, page, note, busy } = useDesk()
   const locks = lockedKeys(state.locks)
   const edited = diff(idea.before, d)
   const changed = diff(idea.before, idea.after)
@@ -124,16 +121,6 @@ function Idea({ idea }: { idea: Candidate }) {
   }
   const [choices, set] = useState(changed)
   const keys = choices.filter((k) => !blocked[k])
-  const direct =
-    session.host.ask &&
-    state.direct &&
-    state.rev === idea.base &&
-    !edited.length &&
-    !mediaIds(idea.after).length &&
-    !mediaIds(d).length &&
-    idea.after.samples === 1 &&
-    idea.after.width * idea.after.height <= 1024 * 1024 &&
-    (medium(idea.after) || idea.after.steps <= 28)
   const displayed = { ...d }
   for (const k of changed) Object.assign(displayed, { [k]: idea.after[k] })
   const [remove, confirm] = useState(false)
@@ -167,7 +154,7 @@ function Idea({ idea }: { idea: Candidate }) {
         <p>{idea.reason}</p>
         {!!Object.keys(blocked).length && (
           <div className="ni-warning">
-            部分字段已修改或锁定。可只采纳其他项。{session.host.ask && '点「继续改」可以请 AI 按新稿修订。'}
+            部分字段已修改或锁定。可只采纳其他项。
             {idea.base > 0 &&
               state.rev > idea.base &&
               state.rev - idea.base < 80 &&
@@ -189,42 +176,23 @@ function Idea({ idea }: { idea: Candidate }) {
             <Trash2 />
             {remove ? '确认移除' : '移除'}
           </button>
-          {session.host.ask && (
+          {session.host.quote && (
             <button
               onClick={() =>
-                ask({
-                  label: '修订方案',
-                  quoteOnly: true,
-                  body: idea.title,
-                  request: '请修订这份待选方案，保留已锁定或手动修改的内容。',
-                  context: 'nai_read idea=' + idea.id
-                })
+                run(() =>
+                  session.host.quote!({
+                    label: '引用方案',
+                    body: idea.title,
+                    context: 'NovelAI 方案 · nai_read idea=' + idea.id
+                  })
+                )
               }
             >
               <MessageSquarePlus />
-              继续改
+              引用到对话
             </button>
           )}
           <span className="ni-spacer" />
-          {direct && (
-            <button
-              className="ni-soft"
-              disabled={
-                busy || keys.length !== changed.length || state.jobs.some((j) => j.status === 'running')
-              }
-              title="使用完整方案生成一张，不改动当前草稿"
-              onClick={() =>
-                ask({
-                  label: '使用方案',
-                  direct: true,
-                  body: idea.title,
-                  request: '使用这份完整方案直接画一张，不要另改参数。nai_generate idea=' + idea.id
-                })
-              }
-            >
-              <WandSparkles /> 用这份出图
-            </button>
-          )}
           <button className="ni-primary" disabled={!keys.length || busy} onClick={() => review(keys)}>
             <Check />
             采纳 {keys.length} 项
@@ -290,8 +258,8 @@ export function Ideas({ focus }: { focus?: { id: string; n: number } }) {
     return (
       <div className="ni-empty ni-stack">
         <GitCompare size={34} />
-        <h2>在这里比较 AI 的方案</h2>
-        <p>告诉 AI 想保留什么、想改变什么。你可以逐项对比提示词、角色和参数，再选择要采纳的修改。</p>
+        <h2>暂无待选方案</h2>
+        <p>在主对话中要求比较方案后，可以在这里逐项查看并采纳提示词、角色或参数。</p>
         {session.host.demo && (
           <button className="ni-soft" onClick={() => modal('demo')}>
             <Sparkles />

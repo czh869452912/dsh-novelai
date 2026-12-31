@@ -29,7 +29,6 @@ import {
   MAX_PIXELS,
   medium,
   modelLabel,
-  type AiReference,
   type Field,
   type Picture,
   type Preview,
@@ -47,7 +46,7 @@ import {
   type Page,
   type Tab
 } from './ui.js'
-import { PromptPanel, type Direction } from './Prompts.js'
+import { PromptPanel } from './Prompts.js'
 import { CharacterPanel, ParamsPanel } from './Parameters.js'
 import { Ideas, ImportSettings, Versions } from './Review.js'
 import { MaskEditor, RefPanel, filePicker } from './References.js'
@@ -74,7 +73,7 @@ export function Logo() {
   )
 }
 const nav = [
-  ['draw', '创作', PenLine],
+  ['draw', '画稿', PenLine],
   ['ideas', '方案', Sparkles],
   ['gallery', '画库', GalleryHorizontalEnd]
 ] as const
@@ -107,17 +106,11 @@ export function App({ session }: { session: Session }) {
   const [picture, choosePic] = useState<Picture>()
   const [sample, pickSample] = useState(0)
   const [expanded, expand] = useState(false)
-  const [direction, setDirection] = useState<Direction>('compose')
-  const [count, setCount] = useState(1)
-  const [excerpt, setExcerpt] = useState('')
   const [toast, notify] = useState('')
   const [jobID, follow] = useState('')
-  const [waiting, setWaiting] = useState(false)
-  const [copied, copyRequest] = useState('')
   const [preparing, prepare] = useState(false)
   const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const first = useRef(true)
-  const seenIdeas = useRef<string>('')
   const seenJob = useRef<string>('')
   const api = session.host.rpc
   function note(message: string) {
@@ -158,25 +151,26 @@ export function App({ session }: { session: Session }) {
       choosePic(state.jobs.flatMap((j) => j.images)[0])
       if (latest?.status === 'running') follow(latest.id)
       first.current = false
-    } else if (latest?.direct && latest.id !== seenJob.current && !modal) {
+    } else if (latest?.direct && latest.id !== seenJob.current) {
       follow(latest.id)
     }
     seenJob.current = latest?.id ?? ''
     const job = jobID ? state.jobs.find((v) => v.id === jobID) : undefined
-    if (job && job.status !== 'running') {
+    if (job && job.status !== 'running' && !modal) {
       follow('')
-      if (job.images[0] && !modal) {
+      if (job.images[0]) {
         choosePic(job.images[0])
-        note(job.message || (job.direct ? 'AI 成图已入库，画稿未改动' : '图片已保存到画库'))
+        note(
+          job.message ||
+            (!job.direct
+              ? '图片已保存到画库'
+              : job.draftRev === state.rev && !dirty
+                ? '成图和提示词已同步，可继续编辑'
+                : '成图已保存，保留了你刚刚编辑的画稿')
+        )
       } else if (job.message) note(job.message)
     }
-    const next = state.proposals[0]?.id ?? ''
-    if (waiting && next && next !== seenIdeas.current) {
-      goto('ideas')
-      setWaiting(false)
-    }
-    seenIdeas.current = next
-  }, [state?.stamp, jobID])
+  }, [state?.stamp, jobID, modal])
   useEffect(() => {
     if (!focus || !state) return
     expand(false)
@@ -187,11 +181,6 @@ export function App({ session }: { session: Session }) {
       navigate('ideas')
     }
   }, [focus, !!state])
-  useEffect(() => {
-    if (!waiting) return
-    const timer = setTimeout(() => setWaiting(false), 90000)
-    return () => clearTimeout(timer)
-  }, [waiting])
   if (!state)
     return (
       <div className="nai" data-mode={mode}>
@@ -262,44 +251,27 @@ export function App({ session }: { session: Session }) {
       note('已载入示例，可调整后再生成')
     }
   }
-  function ask(ref: AiReference) {
-    run(async () => {
-      await session.flush()
-      const latest = session.snapshot().data!
-      if (ref.direct && !latest.direct) throw Error('请先开启 Opus 直出')
-      const request =
-        (ref.direct ? '直接出图 · 1 张 · ' : '') +
-        '画稿 v' +
-        latest.rev +
-        ' · ' +
-        ref.label +
-        '\n' +
-        ref.request
-      if (!session.host.ask) {
-        const text = [
-          ref.request,
-          '请按这份独立画稿的条件构图。',
-          JSON.stringify({ ...latest.draft, source: null, mask: null, references: [] }),
-          '锁定项 ' + (latest.locks.join('、') || '无')
-        ].join('\n')
-        try {
-          await navigator.clipboard.writeText(text)
-          note('已复制文字和参数，可粘贴到 DSH 的 NovelAI 画台对话，不含图片')
-        } catch {
-          copyRequest(text)
-        }
-        return
-      }
-      const result = session.host.ask({ ...ref, request })
-      if (result === 'sent' && ref.direct) {
-        setWaiting(false)
-        goto('draw')
-        note('已交给 AI，成图会显示在对话和画库')
-      } else if (result === 'sent') {
-        setWaiting(true)
-        note('已交给 DSH，方案会出现在「方案」中')
-      } else note('已插入对话，确认内容后发送')
-    })
+  const reuse = (p: Picture, recipe: Recipe) => {
+    // Explicitly restoring an older picture still offers a field-by-field merge.
+    const fields = { ...recipe, brief: d.brief, seed: p.seed ?? recipe.seed, samples: 1 }
+    close()
+    if (!diff(fields, d).length) {
+      switchTab('prompt')
+      note('画稿已使用这张图的参数')
+    } else if (state.locks.length || diff(emptyRecipe(), d).length) {
+      applyFields({
+        fields,
+        label: '复用这张图的设置',
+        notices: [
+          '仅勾选需要带入画稿的修改。' +
+            (p.seed !== null ? '使用这张图的实际种子。' : '未收到单图种子，将沿用本次请求的起始种子。')
+        ]
+      })
+    } else {
+      change(fields, '复用成图参数')
+      switchTab('prompt')
+      note('已载入成图参数，可手动调整后再生成')
+    }
   }
   const invalid = issues(d)[0]
   const running = state.jobs.find((j) => j.status === 'running')
@@ -344,18 +316,21 @@ export function App({ session }: { session: Session }) {
       open(m)
     },
     view,
-    ask,
+    reuse,
     preview,
     choose,
     setSource,
     addRef
   }
-  const hasOverlay = !!(modal || summary || select || imported || copied || excerpt)
+  const hasOverlay = !!(modal || summary || select || imported)
   return (
     <Context.Provider value={context}>
       <div
         className="nai"
         data-mode={mode}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) void session.flush().catch(() => {})
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Escape' && expanded && !hasOverlay) expand(false)
         }}
@@ -369,16 +344,20 @@ export function App({ session }: { session: Session }) {
               </h1>
             </div>
             <nav className="ni-nav" aria-label="画台导航">
-              {nav.map(([key, title, Icon]) => (
-                <button key={key} aria-pressed={page === key} onClick={() => goto(key)}>
-                  <Icon />
-                  {title}
-                  {key === 'ideas' && !!state.proposals.length && (
-                    <span className="ni-count">{state.proposals.length}</span>
-                  )}
-                  {key === 'ideas' && waiting && <LoaderCircle className="ni-spin" />}
-                </button>
-              ))}
+              {nav
+                .filter(
+                  ([key]) =>
+                    key !== 'ideas' || state.proposals.length || page === 'ideas' || session.host.demo
+                )
+                .map(([key, title, Icon]) => (
+                  <button key={key} aria-pressed={page === key} onClick={() => goto(key)}>
+                    <Icon />
+                    {title}
+                    {key === 'ideas' && !!state.proposals.length && (
+                      <span className="ni-count">{state.proposals.length}</span>
+                    )}
+                  </button>
+                ))}
             </nav>
             <div className="ni-row ni-tight ni-top-actions">
               <button
@@ -422,10 +401,6 @@ export function App({ session }: { session: Session }) {
                 {...{ sample, pickSample, picture, expanded, loadSample }}
                 select={choosePic}
                 expand={() => expand(!expanded)}
-                excerpt={(content) => {
-                  if (content.length > 4000) return note('选段超出 4,000 字，请缩短后再拖入')
-                  setExcerpt(content)
-                }}
               />
               <section className="ni-editor" aria-label="编辑画稿">
                 <div className="ni-title ni-row">
@@ -470,7 +445,7 @@ export function App({ session }: { session: Session }) {
                 </nav>
                 <div className="ni-scroll ni-panel" key={tab}>
                   {tab === 'prompt' ? (
-                    <PromptPanel key={direction} {...{ direction, setDirection, count, setCount }} />
+                    <PromptPanel />
                   ) : tab === 'characters' ? (
                     <CharacterPanel />
                   ) : tab === 'refs' ? (
@@ -551,10 +526,10 @@ export function App({ session }: { session: Session }) {
           </ModalBox>
         )}
         {imported && <ImportSettings {...imported} close={() => applyFields(undefined)} />}
-        {modal === 'connection' && <Connection close={close} />}
+        {modal === 'connection' && <Connection close={close} enableDirect={focus?.kind === 'connection'} />}
         {modal === 'versions' && <Versions close={close} />}
         {modal === 'history' && <HistoryBox close={close} />}
-        {modal === 'image' && picture && <ImageDetail p={picture} close={close} />}
+        {modal === 'image' && picture && <ImageDetail key={picture.id} p={picture} close={close} />}
         {modal === 'prompt' && (
           <ModalBox title="提示词预览" close={close}>
             <PromptSummary d={d} />
@@ -573,10 +548,7 @@ export function App({ session }: { session: Session }) {
                   onClick={() =>
                     run(async () => {
                       await session.mutate({ op: 'reset' })
-                      setWaiting(false)
                       choosePic(undefined)
-                      setDirection('compose')
-                      setCount(1)
                       switchTab('prompt')
                       close()
                     })
@@ -596,32 +568,33 @@ export function App({ session }: { session: Session }) {
         {modal === 'info' && (
           <ModalBox title="使用 NovelAI 画台" close={close}>
             <div className="ni-stack">
-              <h3>从一个瞬间开始</h3>
+              {session.host.quote && (
+                <>
+                  <h3>在主对话里画</h3>
+                  <p>
+                    输入框旁开启「Opus
+                    直出」，直接说“雨夜的灯塔，横幅”。接着说“把雨换成雪”，默认用上一张的参数和种子继续画。每轮至多一张，不再确认。只想讨论或比较时说“先别画，给两份方案”。
+                  </p>
+                  <p>
+                    直出仅限本会话的常规单张文生图，最多 28 步、1,048,576 像素。每次检查 Opus 额度，费用以
+                    NovelAI 实际结算为准。更换凭据或重启宿主后自动关闭。
+                  </p>
+                </>
+              )}
+              <h3>在画台里精修</h3>
               <p>
-                连接 NovelAI 后，在输入框旁开启「Opus 直出」，发送“画一张雨中的灯塔”。AI
-                会直接生成一张并保存到画库，不覆盖当前画稿。说“再画一张，把雨换成雪”即可接着画。
+                对话成图和提示词自动同步到画稿，可以直接修改，或在主对话继续调整。生成期间编辑过的画稿会保留。点图片查看参数，用「复用参数」恢复旧图设置。
               </p>
               <p>
-                直出只在本会话有效，切换凭据或重启宿主后关闭。每条明确指令最多一张，限 28 步、1,048,576
-                像素内的文生图。会检查 Opus 额度，费用以 NovelAI 实际结算为准。
-              </p>
-              <p>
-                在标准模式直接对话，或选择「NovelAI 画台」专注插画。在「AI
-                构图」中写下想法。点小锁可保留角色、种子等条件，收到方案后勾选想采纳的修改。
-              </p>
-              <p>
-                可以把小说或对话选段拖到画布上，再用「选段配图」提取一个瞬间。用「单项对照」比较光线、机位等单一条件的影响。
-              </p>
-              <p>
-                也可以手动写提示词、载入示例、向画布拖入图片。预览后由你确认一次生成。关闭确认页不会发起请求。
+                手动填写提示词、载入示例或拖入图片。点「预览并生成」核对参数，确认后才提交。画库可以对比图片、收藏和下载原图。
               </p>
               <h3>图片与隐私</h3>
-              <p>
-                画稿和图片按会话保存在宿主本机。AI 默认只读取文字与生成参数。主动使用「AI
-                看图」时，指定图片的缩略副本可作为 DSH
-                附件发给对话模型。「加为附件」会把原尺寸图片副本放入输入框，发送后对话模型可以看到图片。对话直出、确认生成、放大、查标签或验证令牌与余额时会向
-                NovelAI 发送相应数据。
-              </p>
+              <p>画稿和图片按会话保存在本机。出图、超分、查标签和验证余额会向 NovelAI 发送相应数据。</p>
+              {session.host.quote && (
+                <p>
+                  视觉模型会收到对话成图的预览，也可回看本会话的文生图。图片可能随对话保存。导入图片和使用了底图或参考图的结果需要你主动分享。
+                </p>
+              )}
               <p>
                 三张示例来自 H3 项目的 NovelAI 测试素材，不计入本会话生成记录。相同设置不保证重现相同画面。
               </p>
@@ -652,43 +625,9 @@ export function App({ session }: { session: Session }) {
             }
           >
             <p>
-              独立预览使用预写的观星台方案，演示对比与采纳。不会调用 AI 或生成图片。实际构图请在 DSH
-              的「NovelAI 画台」预设中进行。
+              独立预览使用预写的观星台方案，演示对比与采纳。不会调用 AI 或生成图片。需要 AI 构图时请在 DSH
+              主对话中描述要求。
             </p>
-          </ModalBox>
-        )}
-        {excerpt && (
-          <ModalBox
-            title="用选段配图"
-            close={() => setExcerpt('')}
-            footer={
-              <>
-                <button onClick={() => setExcerpt('')}>取消</button>
-                <button
-                  className="ni-primary"
-                  onClick={() =>
-                    run(async () => {
-                      await session.flush()
-                      change({ brief: excerpt }, '选段配图')
-                      setDirection('excerpt')
-                      switchTab('prompt')
-                      setExcerpt('')
-                      note('选段已放入构想，确认后可让 AI 构图')
-                    })
-                  }
-                >
-                  {d.brief ? '替换当前构想' : '放入创作构想'}
-                </button>
-              </>
-            }
-          >
-            <p>只修改创作构想。其他提示词、角色和设置保持原样。点击构图后才会交给对话模型。</p>
-            <div className="ni-pre">{excerpt}</div>
-          </ModalBox>
-        )}
-        {copied && (
-          <ModalBox title="复制到 DSH 对话" close={() => copyRequest('')}>
-            <textarea readOnly value={copied} onFocus={(e) => e.target.select()} rows={8} />
           </ModalBox>
         )}
         {summary && (

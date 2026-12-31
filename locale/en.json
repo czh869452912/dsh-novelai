@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "NovelAI Studio",
-    "description": "Generate and refine images from chat or work in a dedicated NovelAI studio."
+    "description": "Create and revise images in DSH chat. Open the studio to inspect results, edit prompts, and generate manually."
   }
 }

@@ -28,7 +28,7 @@ import { GroupTitle, IconButton, NumberBox, Range, Select, Toggle, useDesk } fro
 import { PromptBox } from './Prompts.js'
 
 export function CharacterPanel() {
-  const { d, change, ask } = useDesk()
+  const { d, change } = useDesk()
   const [selected, select] = useState(0)
   const list = d.characters,
     limit = isV5(d) ? 32 : 6
@@ -64,20 +64,6 @@ export function CharacterPanel() {
             <Plus />
             添加角色
           </button>
-          {(d.brief || d.prompt) && (
-            <button
-              onClick={() =>
-                ask({
-                  label: '拆分角色',
-                  body: d.title || '从当前画稿提取人物',
-                  request:
-                    '根据画稿和构想拆分角色，分别整理外观与动作并建议站位，环境和镜头留在主提示词，提交一套方案。'
-                })
-              }
-            >
-              让 AI 拆分角色
-            </button>
-          )}
         </div>
       ) : (
         <>

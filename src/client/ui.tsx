@@ -1,14 +1,6 @@
 import React, { useEffect, useId, useRef, useState, createContext, useContext } from 'react'
 import { Check, ChevronDown, Lock, LockOpen, X, Zap, type LucideIcon } from 'lucide-react'
-import {
-  groups,
-  type AiReference,
-  type Group,
-  type Picture,
-  type Recipe,
-  type Rpc,
-  type StudioState
-} from '../core/recipe.js'
+import { groups, type Group, type Picture, type Recipe, type Rpc, type StudioState } from '../core/recipe.js'
 import type { Session } from './session.js'
 
 export type Page = 'draw' | 'ideas' | 'gallery'
@@ -28,7 +20,7 @@ export type DeskContext = {
   tab: (tab: Tab) => void
   modal: (m: Modal | null) => void
   view: (p: Picture) => void
-  ask: (ref: AiReference) => void
+  reuse: (p: Picture, recipe: Recipe) => void
   preview: (upscale?: string) => void
   choose: (where: 'source' | 'ref' | 'view' | 'metadata') => void
   setSource: (picture: Picture) => void
@@ -57,8 +49,8 @@ export function DirectSwitch({
       disabled={disabled}
       title={
         enabled
-          ? '发“画一张…”即可出图，每次一张。点击关闭本会话直出'
-          : '允许本会话按明确指令直接生成一张文生图。检查 Opus 额度，实际费用以 NovelAI 为准'
+          ? '本会话直接生成并同步画稿，视觉模型会收到成图预览。点击关闭'
+          : '开启后作画直接生成一张并同步画稿，无需确认。视觉模型会收到成图预览。实际费用以 NovelAI 为准'
       }
       onClick={onClick}
     >

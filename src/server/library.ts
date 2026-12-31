@@ -43,6 +43,10 @@ type RawJob = Omit<Job, 'recipe' | 'images' | 'recoverable' | 'direct'> & {
 type RawPicture = Omit<Picture, 'star'> & { star: number }
 const picture = (row: RawPicture): Picture => ({ ...row, star: !!row.star })
 const readRecipe = (s: string): Recipe => recipe.parse(JSON.parse(s))
+const promptEdit = z.strictObject({
+  base: z.int().nonnegative(),
+  changes: recipe.pick({ prompt: true, negative: true, characters: true, useCoordinates: true }).partial()
+})
 const limitBytes = (v: unknown, n: number) => {
   if (Buffer.byteLength(JSON.stringify(v)) > n) throw Error('草稿内容太长，请精简后再试')
 }
@@ -82,7 +86,7 @@ export class Library {
       CREATE UNIQUE INDEX IF NOT EXISTS serial_requests ON jobs(status) WHERE status='running';
       CREATE TABLE IF NOT EXISTS chat_draws(
         sid TEXT NOT NULL REFERENCES desks, request TEXT NOT NULL, job TEXT NOT NULL UNIQUE REFERENCES jobs,
-        PRIMARY KEY(sid,request)
+        base_rev INTEGER, draft_rev INTEGER, PRIMARY KEY(sid,request)
       );
       CREATE TABLE IF NOT EXISTS pictures(
         sid TEXT NOT NULL REFERENCES desks, id TEXT PRIMARY KEY, name TEXT NOT NULL, width INTEGER NOT NULL,
@@ -92,6 +96,13 @@ export class Library {
       CREATE INDEX IF NOT EXISTS pictures_by_session ON pictures(sid,created);
       CREATE INDEX IF NOT EXISTS pictures_by_job ON pictures(sid,job)
     `)
+    // Earlier versions only linked the user message to its job. Keep those
+    // rows distinguishable from jobs submitted against the initial revision.
+    const columns = this.all<{ name: string }>('PRAGMA table_info(chat_draws)')
+    if (!columns.some((c) => c.name === 'base_rev'))
+      this.db.exec('ALTER TABLE chat_draws ADD COLUMN base_rev INTEGER')
+    if (!columns.some((c) => c.name === 'draft_rev'))
+      this.db.exec('ALTER TABLE chat_draws ADD COLUMN draft_rev INTEGER')
   }
   close() {
     this.db.close()
@@ -118,7 +129,26 @@ export class Library {
   }
   ensure(sid: string) {
     sessionId.parse(sid)
-    this.run('INSERT OR IGNORE INTO desks(sid,draft) VALUES(?,?)', sid, JSON.stringify(emptyRecipe()))
+    if (this.run('INSERT OR IGNORE INTO desks(sid,draft) VALUES(?,?)', sid, JSON.stringify(emptyRecipe())))
+      return
+    // Upgrade an untouched pre-sync desk on first use only. A reset or any
+    // manual save has a nonzero revision and must never resurrect an old job.
+    const old = this.one<{ job: string | null }>(
+      `SELECT CASE WHEN c.job IS NOT NULL AND c.base_rev IS NULL THEN j.id END AS job
+       FROM desks d JOIN jobs j ON j.sid=d.sid
+       LEFT JOIN chat_draws c ON c.job=j.id AND c.sid=j.sid
+       WHERE d.sid=? AND d.rev=0 AND j.status='success'
+       ORDER BY j.created DESC,j.rowid DESC LIMIT 1`,
+      sid
+    )
+    const jobId = old?.job
+    if (jobId)
+      this.atomic(() => {
+        const current = this.desk(sid)
+        if (current.rev || current.locks.length || diff(emptyRecipe(), current.draft).length) return
+        const job = this.history(sid, 0, jobId)[0]
+        if (job?.images[0]) this.syncDrawing(sid, job, job.images[0].seed, 0)
+      })
   }
   desk(sid: string, rev?: number) {
     const row = this.one<Row>('SELECT * FROM desks WHERE sid=?', sid)
@@ -180,9 +210,21 @@ export class Library {
   }
   save(sid: string, rev: number, draft: Recipe, locks: Group[], label = '手动编辑') {
     this.atomic(() => {
-      const now = this.desk(sid, rev)
+      const now = this.desk(sid)
+      if (now.rev !== rev) {
+        // An input debounce can straddle the arrival of a drawing. Rebase only
+        // across that one known sync, never across another editor's save.
+        if (
+          now.rev !== rev + 1 ||
+          !this.one('SELECT 1 FROM chat_draws WHERE sid=? AND base_rev=? AND draft_rev=?', sid, rev, now.rev)
+        )
+          throw Error(conflict)
+        const base = rev ? this.version(sid, rev) : emptyRecipe()
+        const patch = Object.fromEntries(diff(base, draft).map((key) => [key, draft[key]]))
+        draft = recipe.parse({ ...now.draft, ...patch })
+      }
       if (!diff(now.draft, draft).length && JSON.stringify(now.locks) === JSON.stringify(locks)) return
-      this.record(sid, draft, locks, rev, label)
+      this.record(sid, draft, locks, now.rev, label)
     })
   }
   versions(sid: string) {
@@ -234,6 +276,16 @@ export class Library {
     const errors = issues(next)
     if (errors.length) throw Error(errors.map((v) => v.message).join('。'))
     return changed
+  }
+  editPrompt(sid: string, input: unknown) {
+    const { base, changes } = promptEdit.parse(input)
+    return this.atomic(() => {
+      const current = this.desk(sid, base)
+      const next = recipe.parse({ ...current.draft, ...changes })
+      const changed = this.agentEdit(sid, current, next)
+      if (changed.length) this.record(sid, next, current.locks, base, '对话修改提示词')
+      return { base: base + Number(changed.length > 0), changed, generated: false }
+    })
   }
   directDraft(sid: string, input: unknown, request: DrawRequest) {
     const { base, image, idea, changes } = directInput.parse(input)
@@ -437,9 +489,18 @@ export class Library {
       offset
     ).map(picture)
   }
+  // A later upload or upscale must not hide the recipe for a chat follow-up.
+  latestDrawing(sid: string) {
+    return this.one<{ id: string }>(
+      `SELECT p.id FROM pictures p JOIN jobs j ON p.job=j.id AND p.sid=j.sid
+       WHERE p.sid=? AND j.action='generate' AND json_array_length(j.recipe,'$.references')=0
+       ORDER BY p.created DESC,p.rowid DESC LIMIT 1`,
+      sid
+    )?.id
+  }
   history(sid: string, offset = 0, job?: string): Job[] {
     const rows = this.all<RawJob>(
-      'SELECT id,created,action,status,recipe,message,(receipt IS NOT NULL) AS recoverable,acknowledged,EXISTS(SELECT 1 FROM chat_draws WHERE job=jobs.id) AS direct FROM jobs WHERE sid=?' +
+      'SELECT id,created,action,status,recipe,message,(receipt IS NOT NULL) AS recoverable,acknowledged,EXISTS(SELECT 1 FROM chat_draws WHERE job=jobs.id) AS direct,(SELECT draft_rev FROM chat_draws WHERE job=jobs.id) AS draftRev FROM jobs WHERE sid=?' +
         (job ? ' AND id=?' : '') +
         ' ORDER BY created DESC,rowid DESC LIMIT 16 OFFSET ?',
       sid,
@@ -498,7 +559,14 @@ export class Library {
         job.action,
         JSON.stringify(job.recipe)
       )
-      if (request) this.run('INSERT INTO chat_draws(sid,request,job) VALUES(?,?,?)', sid, request.id, job.id)
+      if (request)
+        this.run(
+          'INSERT INTO chat_draws(sid,request,job,base_rev) VALUES(?,?,?,?)',
+          sid,
+          request.id,
+          job.id,
+          rev
+        )
       this.bump(sid)
     })
   }
@@ -527,6 +595,18 @@ export class Library {
   }
   storeReceipt(sid: string, id: string, data: Buffer) {
     this.run("UPDATE jobs SET receipt=? WHERE sid=? AND id=? AND status='running'", data, sid, id)
+  }
+  // Called inside the receipt transaction. Saving a result, making its
+  // recipe editable and advancing the version are one observable change.
+  private syncDrawing(sid: string, job: Job, seed: number | null, base: number) {
+    const current = this.desk(sid)
+    if (current.rev !== base) return
+    const { draft, locks } = current
+    const preserved = Object.fromEntries([...lockedKeys(locks)].map((k) => [k, draft[k]]))
+    const next = { ...job.recipe, seed: seed ?? job.recipe.seed, brief: draft.brief, ...preserved }
+    const changed = diff(draft, next).length > 0
+    if (changed) this.record(sid, next, locks, base, '对话成图')
+    this.run('UPDATE chat_draws SET draft_rev=? WHERE sid=? AND job=?', base + Number(changed), sid, job.id)
   }
   complete(sid: string, job: Job, images: ResultImage[]) {
     this.atomic(() => {
@@ -562,6 +642,12 @@ export class Library {
           thumb
         )
       }
+      const chat = this.one<{ base: number | null }>(
+        'SELECT base_rev AS base FROM chat_draws WHERE sid=? AND job=?',
+        sid,
+        job.id
+      )
+      if (chat?.base != null && !partial && images[0]) this.syncDrawing(sid, job, images[0].seed, chat.base)
       this.bump(sid)
     })
   }

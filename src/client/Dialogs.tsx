@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowUpRight,
   Check,
+  Copy,
   Eye,
   EyeOff,
   KeyRound,
@@ -107,7 +108,7 @@ function BalanceCheck({ token, preview }: { token?: string; preview?: Preview })
     </div>
   )
 }
-export function Connection({ close }: { close: () => void }) {
+export function Connection({ close, enableDirect = false }: { close: () => void; enableDirect?: boolean }) {
   const { state, session, run, note, busy, api } = useDesk()
   const [text, set] = useState('')
   const [visible, show] = useState(false)
@@ -116,9 +117,18 @@ export function Connection({ close }: { close: () => void }) {
   function apply(token: string) {
     run(async () => {
       const next = await session.mutate({ op: 'connect', token })
+      if (token && enableDirect) await session.mutate({ op: 'direct', enabled: true })
       set('')
       mark(false)
-      note(token ? '已为当前会话设置令牌' : next.configured ? '已恢复使用环境变量' : '已断开连接')
+      note(
+        token
+          ? enableDirect
+            ? '本会话已开启 Opus 直出'
+            : '已为当前会话设置令牌'
+          : next.configured
+            ? '已恢复使用环境变量'
+            : '已断开连接'
+      )
       if (token) close()
     })
   }
@@ -131,7 +141,7 @@ export function Connection({ close }: { close: () => void }) {
           {state.connection === 'session' && <button onClick={() => apply('')}>清除令牌</button>}
           <button disabled={busy || !text.trim()} className="ni-primary" onClick={() => apply(text)}>
             <KeyRound />
-            本次会话使用
+            {enableDirect ? '连接并开启直出' : '本次会话使用'}
           </button>
         </>
       }
@@ -149,6 +159,11 @@ export function Connection({ close }: { close: () => void }) {
             </b>
           </div>
           <p>在 NovelAI 账户设置中创建 Persistent API Token。请勿把令牌发到对话中。</p>
+          {enableDirect && (
+            <p>
+              开启后，绘图会直接生成一张并同步画稿，无需再次确认。视觉模型会收到成图预览。每次检查 Opus 额度。
+            </p>
+          )}
           <a href="https://novelai.net/" target="_blank" rel="noreferrer">
             打开 NovelAI <ArrowUpRight />
           </a>
@@ -206,9 +221,27 @@ export function Connection({ close }: { close: () => void }) {
 }
 export function PromptSummary({ d }: { d: Recipe }) {
   const { prompt, negative } = captions(d)
+  const { note, run } = useDesk()
+  const heading = (label: string, value: string) => (
+    <div className="ni-row ni-label">
+      <b>{label}</b>
+      {value && (
+        <IconButton
+          icon={Copy}
+          label={'复制' + label}
+          onClick={() =>
+            run(async () => {
+              await navigator.clipboard.writeText(value)
+              note(label + '已复制')
+            })
+          }
+        />
+      )}
+    </div>
+  )
   return (
     <div className="ni-stack ni-tight">
-      <b>实际提示词</b>
+      {heading('实际提示词', prompt)}
       <div className="ni-pre">{prompt || '空白'}</div>
       {d.characters
         .filter((c) => c.enabled)
@@ -223,10 +256,83 @@ export function PromptSummary({ d }: { d: Recipe }) {
             </div>
           </section>
         ))}
-      <b>实际排除词</b>
+      {heading('实际排除词', negative)}
       <div className="ni-pre">{negative || '空白'}</div>
       {medium(d) && <small>Medium 会忽略自定义排除词和引导重缩放。</small>}
     </div>
+  )
+}
+export function GenerationSpecs({ d, upscale = false }: { d: Recipe; upscale?: boolean }) {
+  return (
+    <>
+      <dl className="ni-spec">
+        <dt>模型</dt>
+        <dd>
+          {modelLabel(d.model)}
+          {medium(d) ? ' · Medium' : ''}
+        </dd>
+        <dt>输出</dt>
+        <dd>
+          {d.width} × {d.height} · {d.samples} 张
+        </dd>
+        {!upscale && (
+          <>
+            <dt>采样</dt>
+            <dd>
+              {samplers[medium(d) ? 'k_euler_ancestral' : d.sampler]} · {medium(d) ? 14 : d.steps} 步 ·{' '}
+              {d.schedule}
+            </dd>
+            <dt>引导</dt>
+            <dd>
+              {d.guidance}
+              {!medium(d) && ' · 重缩放 ' + d.rescale}
+            </dd>
+            <dt>种子</dt>
+            <dd>{d.seed ?? '未知'}</dd>
+            {d.source && (
+              <>
+                <dt>底图</dt>
+                <dd>
+                  变化 {d.strength} · 噪声 {d.noise} · 种子 {d.extraNoiseSeed}
+                </dd>
+              </>
+            )}
+            {d.mask && (
+              <>
+                <dt>重绘</dt>
+                <dd>
+                  {d.overlay ? '合成回原图' : '不合成'} · 未遮罩区 {d.inpaintStrength}
+                </dd>
+              </>
+            )}
+          </>
+        )}
+      </dl>
+      {(d.source || d.references.length > 0) && (
+        <div className="ni-row ni-wrap">
+          {d.source && (
+            <figure>
+              <PictureImg thumb id={d.source} className="ni-square" />
+              <figcaption>底图</figcaption>
+            </figure>
+          )}
+          {d.mask && (
+            <figure>
+              <PictureImg thumb id={d.mask} className="ni-square" />
+              <figcaption>蒙版</figcaption>
+            </figure>
+          )}
+          {d.references.map((r, i) => (
+            <figure key={i}>
+              <PictureImg thumb id={r.image} className="ni-square" />
+              <figcaption>
+                {r.type} · {r.strength}
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
+    </>
   )
 }
 export function Confirm({
@@ -240,7 +346,6 @@ export function Confirm({
 }) {
   const { state, session, run, note, modal, busy } = useDesk()
   const [loading, set] = useState(false)
-  const d = v.recipe
   const stale = v.revision !== state.rev
   function send() {
     if (loading || busy || stale) return
@@ -293,73 +398,8 @@ export function Confirm({
           </span>
         </div>
         {state.configured && <BalanceCheck preview={v} />}
-        <dl className="ni-spec">
-          <dt>模型</dt>
-          <dd>
-            {modelLabel(v.model)}
-            {medium(d) ? ' · Medium' : ''}
-          </dd>
-          <dt>输出</dt>
-          <dd>
-            {v.width} × {v.height} · {v.samples} 张
-          </dd>
-          {v.action !== 'upscale' && (
-            <>
-              <dt>采样</dt>
-              <dd>
-                {samplers[medium(d) ? 'k_euler_ancestral' : d.sampler]} · {v.steps} 步 · {d.schedule}
-              </dd>
-              <dt>引导</dt>
-              <dd>
-                {d.guidance}
-                {!medium(d) && ' · 重缩放 ' + d.rescale}
-              </dd>
-              <dt>种子</dt>
-              <dd>{v.seed}</dd>
-              {d.source && (
-                <>
-                  <dt>底图</dt>
-                  <dd>
-                    变化 {d.strength} · 噪声 {d.noise} · 种子 {d.extraNoiseSeed}
-                  </dd>
-                </>
-              )}
-              {d.mask && (
-                <>
-                  <dt>重绘</dt>
-                  <dd>
-                    {d.overlay ? '合成回原图' : '不合成'} · 未遮罩区 {d.inpaintStrength}
-                  </dd>
-                </>
-              )}
-            </>
-          )}
-        </dl>
-        {(d.source || d.references.length > 0) && (
-          <div className="ni-row ni-wrap">
-            {d.source && (
-              <figure>
-                <PictureImg thumb id={d.source} className="ni-square" />
-                <figcaption>底图</figcaption>
-              </figure>
-            )}
-            {d.mask && (
-              <figure>
-                <PictureImg thumb id={d.mask} className="ni-square" />
-                <figcaption>蒙版</figcaption>
-              </figure>
-            )}
-            {d.references.map((r, i) => (
-              <figure key={i}>
-                <PictureImg thumb id={r.image} className="ni-square" />
-                <figcaption>
-                  {r.type} · {r.strength}
-                </figcaption>
-              </figure>
-            ))}
-          </div>
-        )}
-        {v.action !== 'upscale' && <PromptSummary d={d} />}
+        <GenerationSpecs d={v.recipe} upscale={v.action === 'upscale'} />
+        {v.action !== 'upscale' && <PromptSummary d={v.recipe} />}
       </div>
     </ModalBox>
   )

@@ -424,9 +424,6 @@
 .nai .ni-label .ni-icon[aria-pressed='false']:hover {
   opacity: 1;
 }
-.nai .ni-rotate {
-  transform: rotate(90deg);
-}
 .nai details {
   border-top: 1px solid var(--border);
   padding: 10px 0;
@@ -857,50 +854,6 @@
 .nai .ni-expanded .ni-mat .ni-image-btn {
   cursor: pointer;
 }
-.nai .ni-brief {
-  background: var(--wash);
-  border: 1px solid var(--border);
-  padding: 10px 12px 12px;
-  border-radius: 5px;
-  position: relative;
-}
-.nai .ni-brief .ni-b {
-  color: var(--accent);
-  font-size: 14px;
-  padding: 3px 0;
-  gap: 6px;
-}
-.nai .ni-brief .ni-b svg:last-child {
-  width: 13px;
-}
-.nai .ni-brief textarea {
-  padding: 9px 0 4px;
-  background: transparent;
-  border: 0;
-  margin: 3px 0 7px;
-  min-height: 70px;
-  font-size: 14px;
-  outline-offset: 3px;
-}
-.nai .ni-brief .ni-plain:not(.ni-b) {
-  font-size: 12px;
-  color: var(--muted);
-  padding-left: 0;
-  gap: 4px;
-}
-.nai .ni-brief .ni-soft {
-  margin-left: auto;
-}
-.nai .ni-direct-panel {
-  margin-top: 10px;
-  padding-top: 9px;
-  border-top: 1px solid var(--border);
-}
-.nai .ni-direct-panel > small {
-  display: block;
-  margin-top: 7px;
-  font-size: 11px;
-}
 .nai .ni-seg {
   display: inline-flex;
   align-items: center;
@@ -927,12 +880,6 @@
   color: var(--accent);
   font-weight: 600;
   border-color: var(--border);
-}
-.nai .ni-brief .ni-seg button {
-  padding: 3px 8px;
-  font-size: 12px;
-  min-height: 25px;
-  min-width: 27px;
 }
 .nai .ni-textwrap {
   margin-top: 6px;
@@ -1268,6 +1215,28 @@
 .nai .ni-spec dd {
   font-weight: 560;
 }
+.nai .ni-result-overview {
+  display: grid;
+  align-items: center;
+  gap: var(--gap);
+}
+.nai .ni-result-overview .ni-spec {
+  gap: 5px 12px;
+}
+.nai .ni-result-overview .ni-spec dd {
+  overflow-wrap: anywhere;
+}
+.nai .ni-result-overview .ni-detail-img img {
+  max-height: min(36vh, 338px);
+}
+@container nai (min-width: 560px) {
+  .nai .ni-result-overview {
+    grid-template-columns: minmax(0, 4fr) minmax(238px, 5fr);
+  }
+}
+.nai .ni-share .ni-row {
+  margin: 10px 0 6px;
+}
 .nai .ni-detail-img {
   line-height: 0;
   background: var(--ground);
@@ -1553,11 +1522,13 @@
   color: inherit;
 }
 .ni-host-entry {
-  padding: 5px 9px;
-  min-height: 30px;
-  border: 1px solid color-mix(in srgb, currentColor 17%, transparent);
-  border-radius: 5px;
+  padding: 4px 8px;
+  min-height: 28px;
+  font-size: 12px;
+  border: none;
+  border-radius: 6px;
   background: transparent;
+  color: inherit;
 }
 .ni-host-entry:hover,
 .ni-host-call button:hover {
@@ -1571,33 +1542,34 @@
 .ni-host-entry .ni-mountain {
   fill: currentColor;
 }
-.ni-host-entry span {
-  padding-left: 7px;
-  border-left: 1px solid color-mix(in srgb, currentColor 25%, transparent);
-}
-.ni-host-entry > svg:last-child {
-  width: 13px;
-  height: 13px;
-  opacity: 0.7;
-}
-.ni-dock {
+.ni-dock,
+.ni-controls {
   display: inline-flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  flex-wrap: wrap;
   min-width: 0;
 }
-.ni-dock .ni-opus,
-.nai .ni-direct-panel .ni-opus {
-  color: inherit;
+.ni-dock {
   gap: 5px;
-  font-size: 12px;
-  padding: 5px 7px;
+  flex-wrap: wrap;
 }
-.nai .ni-direct-panel .ni-opus {
-  border-color: transparent;
-  padding-left: 0;
+.ni-dock [role='alert'] {
+  color: #d6532b;
+}
+.ni-controls {
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 7px;
+}
+.ni-controls .ni-host-entry:first-child {
+  border-radius: 6px 0 0 6px;
+}
+.ni-dock .ni-opus {
+  gap: 5px;
+  border-left: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 0 6px 6px 0;
+}
+.ni-dock .ni-opus:disabled {
+  opacity: 0.65;
+  cursor: progress;
 }
 .ni-opus i {
   height: 14px;
@@ -1627,7 +1599,7 @@
 }
 .ni-dock .ni-opus[aria-checked='true'] {
   background: rgb(251 105 28 / 9%);
-  border-color: rgb(238 94 23 / 48%);
+  border-left-color: rgb(238 94 23 / 32%);
 }
 .ni-host-call {
   display: flex;
@@ -1803,13 +1775,6 @@
   .nai .ni-mat {
     width: min(calc(100cqw - 36px), calc((100cqh - 38px) * var(--ni-ar)));
   }
-  .nai .ni-brief {
-    padding: 7px 10px 10px;
-  }
-  .nai .ni-brief .ni-seg button {
-    font-size: 11px;
-    padding: 3px 6px;
-  }
   .nai .ni-quick {
     gap: 1px;
   }
@@ -1954,10 +1919,6 @@
   .nai .ni-quick {
     margin-bottom: 2px;
   }
-  .nai .ni-brief textarea {
-    min-height: 54px;
-    height: 60px;
-  }
   .nai .ni-bar {
     min-height: 49px;
     padding: 0 12px;
@@ -2096,13 +2057,6 @@
   .nai .ni-stage-info small {
     max-width: 160px;
   }
-  .nai .ni-brief {
-    padding: 7px 9px 10px;
-  }
-  .nai .ni-brief .ni-seg button {
-    font-size: 11px;
-    padding: 3px 6px;
-  }
   .nai .ni-tabs {
     gap: 3px;
   }
@@ -2150,9 +2104,6 @@
   }
   .nai .ni-frames small {
     font-size: 10px;
-  }
-  .nai .ni-brief .ni-plain:not(.ni-b) svg {
-    display: none;
   }
   .nai .ni-quick button,
   .nai .ni-stage-bar .ni-zoom {

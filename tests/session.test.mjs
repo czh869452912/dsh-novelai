@@ -117,6 +117,55 @@ test('多窗口冲突不会覆盖其他稿件，本地文字可备份或再次�
   assert.equal(s.snapshot().data.draft.prompt, '新版本')
   assert.equal(s.snapshot().dirty, false)
 })
+test('对话开关复用首次画稿读取，未加载完成时点击也能取得正确状态', async (t) => {
+  const { call } = await setup(t)
+  const gate = Promise.withResolvers()
+  let reads = 0
+  const session = new Session({
+    rpc: async (action) => {
+      reads++
+      await gate.promise
+      return call(action)
+    }
+  })
+  const initial = session.refresh()
+  const onClick = session.refresh().then(() => session.snapshot().data)
+  await Promise.resolve()
+  gate.resolve()
+  const data = await onClick
+  await initial
+  assert.equal(reads, 1)
+  assert.equal(data.direct, false)
+  assert.equal(data.configured, true)
+})
+test('从对话进入画台时重新查询结果，不复用工具完成前已发出的旧请求', async (t) => {
+  const { call, save } = await setup(t)
+  const captured = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  let reads = 0
+  const session = new Session({
+    rpc: async (action) => {
+      const data = await call(action)
+      if (++reads === 1) {
+        captured.resolve()
+        await gate.promise
+      }
+      return data
+    }
+  })
+  const old = session.refresh()
+  await captured.promise
+  await save({ prompt: 'latest snapshot' })
+  const opening = session.syncForOpen()
+  gate.resolve()
+  await Promise.all([opening, old])
+  assert.equal(reads, 2)
+  assert.equal(session.snapshot().data.draft.prompt, 'latest snapshot')
+  session.change({ prompt: 'local edits' })
+  await session.syncForOpen()
+  assert.equal(session.snapshot().data.draft.prompt, 'local edits')
+  await session.flush()
+})
 test('多窗口同步直出权限，草稿冲突时也能立即撤销', async (t) => {
   const { call, save } = await setup(t)
   const desk = new Session({ rpc: call })

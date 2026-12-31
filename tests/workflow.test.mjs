@@ -31,7 +31,7 @@ test('DSH 会话工具支持直出，提案仍保留分项审阅与锁定', asyn
   const tools = agentTools(studio)
   assert.deepEqual(
     tools.map((t) => t.name),
-    ['nai_read', 'nai_propose', 'nai_generate']
+    ['nai_read', 'nai_propose', 'nai_edit', 'nai_generate']
   )
   const [read, propose] = tools
   const current = JSON.parse(await read.execute({}, execution))
