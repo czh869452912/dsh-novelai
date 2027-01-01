@@ -1,0 +1,480 @@
+/* Shared mode switch, then comic-only chrome. The host determines the available width. */
+.nai .ni-modes {
+  margin-left: 8px;
+}
+.nai .ni-modes button {
+  padding-inline: 12px;
+}
+.nai .ni-modes button:focus-visible {
+  outline-offset: -3px;
+}
+.nai .ni-comic {
+  display: grid;
+  flex: 1;
+  grid-template-areas: 'stage editor' 'stage footer';
+  grid-template-columns: minmax(0, 1fr) clamp(380px, 34cqw, 480px);
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-height: 0;
+}
+.nai .ni-comic-stage {
+  grid-area: stage;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.nai .ni-comic-tools,
+.nai .ni-comic-foot,
+.nai .ni-panel-list {
+  flex: none;
+  min-height: 50px;
+  padding: 8px var(--gap);
+  border-bottom: 1px solid var(--border);
+}
+.nai .ni-comic-tools b {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.nai .ni-comic-tools b svg {
+  color: var(--accent);
+}
+.nai .ni-comic-tools .ni-select {
+  max-width: min(280px, 30cqw);
+  width: auto;
+}
+.nai .ni-comic-tools select {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nai .ni-comic-foot {
+  border-top: 1px solid var(--border);
+  border-bottom: none;
+  background: var(--surface);
+}
+.nai .ni-comic-foot .ni-select {
+  width: 114px;
+}
+.nai .ni-comic-foot small {
+  white-space: nowrap;
+}
+.nai .ni-comic[data-start] .ni-comic-foot {
+  justify-content: center;
+  min-height: 36px;
+  border: none;
+  background: transparent;
+}
+.nai .ni-comic-viewport {
+  position: relative;
+  display: grid;
+  place-items: center;
+  container: comic-paper / size;
+}
+.nai .ni-paper {
+  position: relative;
+  box-shadow: 0 6px 28px #00141c33;
+  line-height: 0;
+  background: white;
+}
+.nai .ni-comic-viewport .ni-paper {
+  width: min(calc(100cqw - 56px), calc((100cqh - 44px) * var(--ni-ar)));
+}
+.nai .ni-paper canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.nai .ni-frame,
+.nai .ni-frame:not(:disabled):hover {
+  position: absolute;
+  cursor: pointer;
+  border: 0;
+  min-height: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  line-height: 1.3;
+  white-space: normal;
+}
+.nai .ni-frame:is([aria-pressed='true'], :focus-visible, :hover) {
+  outline: 3px solid var(--fill);
+  outline-offset: 1px;
+}
+.nai .ni-frame[data-pan] {
+  cursor: grab;
+  touch-action: none;
+}
+.nai .ni-frame[data-pan]:active {
+  cursor: grabbing;
+}
+.nai .ni-frame-id {
+  position: absolute;
+  z-index: 1;
+  left: -8px;
+  top: -6px;
+  padding: 2px 4px;
+  border-radius: 2px;
+  font: 600 11px/1.4 var(--mono);
+  background: #182126;
+  color: #fff;
+  border: 1px solid #ffffff8c;
+}
+.nai .ni-frame[aria-pressed='true'] .ni-frame-id {
+  color: var(--on);
+  background: var(--fill);
+  border-color: var(--fill);
+}
+.nai .ni-frame-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 94%;
+  color: #425b5c;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nai .ni-paper-load {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 15px;
+  background: var(--raised);
+  color: var(--ink);
+  border: 1px solid var(--border);
+}
+.nai .ni-export-paper {
+  width: min(100%, 680px);
+  margin: auto;
+}
+.nai .ni-comic-start {
+  display: flex;
+  flex-direction: column;
+  grid-column: 2;
+  grid-row: 1/-1;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+}
+.nai .ni-comic-intro {
+  margin: auto 0;
+  padding: clamp(18px, 2.3cqw, 36px);
+}
+.nai .ni-new-comic .ni-seg button {
+  flex: 1;
+  min-height: 39px;
+}
+.nai .ni-new-comic .ni-primary {
+  min-height: 42px;
+}
+.nai .ni-new-comic textarea {
+  min-height: 142px;
+}
+.nai .ni-new-comic h2 {
+  font-size: 21px;
+}
+.nai .ni-new-comic .ni-comic-field + small {
+  margin-top: -6px;
+}
+.nai .ni-panel-list {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.nai .ni-panel-list nav,
+.nai .ni-picks {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 5px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.nai .ni-panel-list nav {
+  padding: 2px 0;
+}
+.nai .ni-panel-list nav button {
+  min-width: 31px;
+  min-height: 32px;
+  position: relative;
+  padding: 0 6px;
+  font-family: var(--mono);
+}
+.nai .ni-panel-list nav button[aria-pressed='true'] {
+  background: var(--tint);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+.nai .ni-panel-list nav button[data-filled]:after {
+  content: '';
+  position: absolute;
+  bottom: 2px;
+  width: 7px;
+  left: calc(50% - 3.5px);
+  height: 2px;
+  background: var(--green);
+}
+.nai .ni-panel-list nav button:focus-visible {
+  outline-offset: -2px;
+}
+.nai .ni-panel-list > .ni-row {
+  flex: none;
+  gap: 0;
+}
+.nai .ni-picks {
+  gap: 10px;
+  padding: 2px;
+}
+.nai .ni-shot {
+  flex: 0 0 96px;
+}
+.nai .ni-thumb-select {
+  width: 100%;
+  height: 86px;
+  padding: 2px;
+  position: relative;
+  overflow: hidden;
+}
+.nai .ni-thumb-select img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  background: var(--ground);
+}
+.nai .ni-thumb-select[aria-pressed='true'] {
+  border-color: var(--accent);
+}
+.nai .ni-thumb-select span {
+  position: absolute;
+  bottom: 1px;
+  left: 1px;
+  font-size: 11px;
+  background: var(--fill);
+  color: var(--on);
+  padding: 2px 5px;
+  display: flex;
+  gap: 2px;
+  align-items: center;
+}
+.nai .ni-comic-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.nai .ni-comic-field > span {
+  font-weight: 600;
+}
+.nai .ni-stack .ni-comic-field :is(textarea, input) {
+  margin: 0;
+}
+.nai .ni-comic-section {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+.nai .ni-fold {
+  border-top: 1px solid var(--hair);
+}
+.nai .ni-fold summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-weight: 600;
+  min-height: 41px;
+}
+.nai .ni-fold summary::-webkit-details-marker {
+  display: none;
+}
+.nai .ni-fold summary small {
+  font-weight: 400;
+}
+.nai .ni-fold summary svg:last-child {
+  margin-left: auto;
+}
+.nai .ni-fold[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+.nai .ni-comic-target {
+  min-height: 36px;
+}
+.nai .ni-comic-target .ni-plain {
+  font-size: 13px;
+  color: var(--accent);
+}
+.nai .ni-comic .ni-range {
+  grid-template-columns: 76px minmax(0, 1fr) 56px;
+}
+.nai .ni-comic .ni-between > .ni-select {
+  flex: 1;
+}
+.nai .ni-plan-notice {
+  width: 100%;
+  white-space: nowrap;
+  min-height: 40px;
+  border-radius: 0;
+  border-inline: none;
+  padding-inline: 14px;
+}
+.nai .ni-plan-notice b {
+  margin-left: 10px;
+}
+
+@container nai (max-width: 912px) {
+  .nai .ni-modes {
+    margin-left: 0;
+  }
+  .nai .ni-modes button {
+    padding-inline: 8px;
+  }
+  .nai .ni-brand h1 span {
+    display: none;
+  }
+  .nai .ni-nav button {
+    padding-inline: 9px;
+  }
+  .nai .ni-comic {
+    grid-template-columns: minmax(0, 1fr) 355px;
+  }
+  .nai .ni-comic-tools {
+    gap: 6px;
+    padding-inline: 10px;
+  }
+  .nai .ni-comic-tools .ni-select {
+    max-width: calc(100cqw - 596px);
+  }
+  .nai .ni-comic .ni-comic-tools .ni-row {
+    gap: 1px;
+  }
+  .nai .ni-comic-foot {
+    padding-inline: 9px;
+  }
+}
+@container nai (max-width: 765px) {
+  .nai .ni-bar:has(.ni-nav) {
+    flex-wrap: wrap;
+    gap: 2px;
+    padding-top: 6px;
+  }
+  .nai .ni-nav {
+    order: 3;
+    width: 100%;
+    height: 36px;
+    gap: 6px;
+  }
+  .nai .ni-nav button {
+    flex: 1;
+    padding: 0 5px;
+  }
+  .nai .ni-comic {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+    overscroll-behavior: contain;
+    position: relative;
+  }
+  .nai .ni-comic-stage {
+    flex: 0 0 clamp(326px, 48%, 520px);
+    border-bottom: 1px solid var(--border);
+  }
+  .nai .ni-comic-tools .ni-select {
+    max-width: calc(100cqw - 235px);
+  }
+  .nai .ni-comic-tools,
+  .nai .ni-comic-foot {
+    min-height: 40px;
+    padding: 4px 10px;
+  }
+  .nai .ni-comic-viewport .ni-paper {
+    width: min(calc(100cqw - 36px), calc((100cqh - 26px) * var(--ni-ar)));
+  }
+  .nai .ni-comic .ni-editor {
+    flex: none;
+    border-left: 0;
+  }
+  .nai .ni-comic .ni-panel {
+    flex: none;
+    overflow: visible;
+    scrollbar-gutter: auto;
+  }
+  .nai .ni-comic .ni-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 3;
+    border-left: 0;
+    flex: none;
+    padding: 3px var(--gap) 10px;
+    margin-top: auto;
+  }
+  .nai .ni-comic .ni-tabs {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--surface);
+  }
+  .nai .ni-comic-start {
+    flex: 1 0 auto;
+    overflow: visible;
+    border-left: 0;
+  }
+  .nai .ni-comic[data-start] .ni-comic-stage {
+    flex-basis: clamp(255px, 38%, 440px);
+  }
+  .nai .ni-comic[data-start] .ni-comic-foot {
+    display: none;
+  }
+  .nai .ni-comic-intro {
+    padding: 16px var(--gap);
+    gap: 12px;
+  }
+  .nai .ni-comic .ni-frame-empty {
+    font-size: 11px;
+    gap: 2px;
+  }
+  .nai .ni-frame-id {
+    font-size: 10px;
+    left: -6px;
+    top: -5px;
+    padding: 1px 3px;
+  }
+  .nai .ni-comic .ni-panel-list {
+    padding-block: 5px;
+    min-height: 44px;
+  }
+}
+@container nai (max-width: 420px) {
+  .nai .ni-brand h1 {
+    font-size: 14px;
+  }
+  .nai .ni-bar {
+    padding-block: 6px;
+  }
+  .nai .ni-bar:has(.ni-nav) {
+    padding-bottom: 0;
+  }
+  .nai .ni-comic-target {
+    min-height: 30px;
+  }
+  .nai .ni-comic-foot small {
+    font-size: 11px;
+  }
+  .nai .ni-comic-tools .ni-row .ni-icon {
+    width: 26px;
+  }
+  .nai .ni-comic-tools .ni-select {
+    max-width: calc(100cqw - 212px);
+  }
+}
+@container nai (max-width: 359px) {
+  .nai .ni-brand h1 {
+    display: none;
+  }
+}

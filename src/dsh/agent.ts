@@ -7,6 +7,7 @@ import type { Library } from '../server/library.js'
 import { publicError, type Studio } from '../server/service.js'
 import { canEditPrompt, liveDrawingRequest, liveMessage } from './request.js'
 import { promptGuide, sheet } from './prompting.js'
+import { readComic } from './storyboard.js'
 
 const read = z.strictObject({
   image: id.optional(),
@@ -23,6 +24,7 @@ export function readForAgent(db: Library, sid: string, args: unknown, includeLas
   const { draft, locks, rev } = db.desk(sid)
   function load(image: string) {
     const pic = db.picture(sid, image)
+    if (db.comics.ownsImage(image)) throw Error('漫画成图请在漫画模式中查看')
     const job = pic.job ? db.history(sid, 0, pic.job)[0] : null
     const recipe = job ? { ...job.recipe, seed: pic.seed ?? job.recipe.seed } : null
     return {
@@ -176,6 +178,10 @@ export function agentTools(studio: Studio, vision: () => Context | undefined = (
         '作画、续改、选方案时先调用，返回本轮 direct、最新 draft、锁和提示词指南。续改先核对本次预览的实际画面，再按差距改 draft，不能只看旧 prompt。缺图用 nai_look。image 或 back 选成图，compare 比较，idea 读方案。versions 区分历史成图，保存原图用 nai_save。禁止查库、翻文件。多视图用 sheet=true。',
       parameters: {
         image: string,
+        page: {
+          ...integer,
+          description: '仅漫画模式，按页码读取分镜详情，从 1 开始。长篇先读目录再指定页面。'
+        },
         back: { ...integer, description: '按成图倒序，0 最新、1 上一版、2 上上版。与 image 二选一。' },
         preview: {
           ...boolean,
@@ -215,6 +221,9 @@ export function agentTools(studio: Studio, vision: () => Context | undefined = (
             sid,
             message ? await liveDrawingRequest(exec, message) : undefined
           )
+          if (db.comics.active(sid))
+            return { state: JSON.stringify({ direct, ...readComic(db, sid, args.page) }) }
+          if (args.page !== undefined) throw Error('按页读取仅用于漫画模式')
           const text = message?.text ?? ''
           const sheetRequested =
             args.sheet ??
@@ -283,7 +292,13 @@ export function agentTools(studio: Studio, vision: () => Context | undefined = (
       },
       output,
       async execute(args, exec) {
-        return run(exec, (sid) => JSON.stringify(db.propose(sid, args)))
+        return run(exec, async (sid) => {
+          const message = await liveMessage(exec)
+          if (message && message.time < db.comics.since(sid))
+            throw Error('已切换创作模式，请在当前模式重新提案')
+          exec.signal.throwIfAborted()
+          return JSON.stringify(db.propose(sid, args))
+        })
       }
     }),
     defineTool({
@@ -307,7 +322,10 @@ export function agentTools(studio: Studio, vision: () => Context | undefined = (
       output,
       async execute(args, exec) {
         return run(exec, async (sid) => {
-          if (!(await canEditPrompt(exec)))
+          const message = await liveMessage(exec)
+          if (message && message.time < db.comics.since(sid))
+            throw Error('已切换创作模式，请在当前模式重新提出修改要求')
+          if (!canEditPrompt(message))
             throw Error('仅在主对话明确要求修改提示词时可更新画稿。其他情况请提供建议或方案。')
           exec.signal.throwIfAborted()
           return JSON.stringify(db.editPrompt(sid, args))
@@ -361,7 +379,7 @@ export function agentTools(studio: Studio, vision: () => Context | undefined = (
       output,
       async execute(args, exec) {
         return run(exec, async (sid) => {
-          const model = args.model ?? db.desk(sid).draft.model
+          const model = args.model ?? (db.comics.active(sid) ? models[0] : db.desk(sid).draft.model)
           const result = await studio.dispatch(sid, { ...args, op: 'tags', model })
           return JSON.stringify({
             model,

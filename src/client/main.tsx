@@ -16,6 +16,7 @@ import { App, Logo } from './App.js'
 import { explain, Session } from './session.js'
 import { DirectSwitch, download, loadImage, PictureImg } from './ui.js'
 import css from './style.css'
+import comicCss from './comic/comic.css'
 const id = 'dsh-novelai'
 export const inject = [
   'sessions',
@@ -76,6 +77,8 @@ type SlotProps = {
   inspect?: () => void
 }
 type Receipt = {
+  mode?: 'comic'
+  count?: number
   base: number
   ideas?: { id: string; title: string; reason: string; changed: string[] }[]
   path?: string
@@ -98,7 +101,16 @@ function receipt(block: SlotProps['block']): Receipt | undefined {
   }
 }
 type Card = { id: string; title: string; reason: string; seq: number; image?: Picture }
-const toolNames = ['nai_read', 'nai_propose', 'nai_edit', 'nai_generate', 'nai_look', 'nai_tags', 'nai_save']
+const toolNames = [
+  'nai_read',
+  'nai_propose',
+  'nai_edit',
+  'nai_generate',
+  'nai_look',
+  'nai_tags',
+  'nai_save',
+  'nai_storyboard'
+]
 type Event = {
   type: string
   seq: number
@@ -207,7 +219,7 @@ export async function apply(context: HostContext) {
     const sessions = new Map<string, Session>()
     ctx.effect(() => {
       const tag = document.createElement('style')
-      tag.textContent = css
+      tag.textContent = css + comicCss
       document.head.appendChild(tag)
       return () => {
         tag.remove()
@@ -278,10 +290,20 @@ export async function apply(context: HostContext) {
               }}
             >
               <Logo />
-              NovelAI 画台
+              {data?.comic ? 'NovelAI 漫画' : 'NovelAI 画台'}
               {data?.jobs[0]?.status === 'running' && <LoaderCircle className="ni-spin" />}
             </button>
-            <DirectSwitch disabled={busy || pending} enabled={data?.direct} onClick={toggle} />
+            {data?.comic ? (
+              <button
+                className="ni-host-entry"
+                title="漫画模式暂停 Opus 直出，请在画台逐次确认"
+                onClick={() => ctx.sidebarRight.openTab('novelai')}
+              >
+                {data.comic.proposal ? '分镜待采纳' : '手动出图'}
+              </button>
+            ) : (
+              <DirectSwitch disabled={busy || pending} enabled={data?.direct} onClick={toggle} />
+            )}
           </div>
           {error && <small role="alert">{error}</small>}
         </div>
@@ -314,21 +336,26 @@ export async function apply(context: HostContext) {
               <LoaderCircle className="ni-spin" />
             )}
             <strong>
-              {generate
-                ? 'NovelAI 绘图'
-                : propose
-                  ? '构图方案'
-                  : tool === 'nai_look'
-                    ? '查看图片'
-                    : tool === 'nai_edit'
-                      ? '修改提示词'
-                      : tool === 'nai_save'
-                        ? '保存成图'
-                        : tool === 'nai_tags'
-                          ? '查询标签'
-                          : result?.review?.some((v) => v.vision === 'attached')
-                            ? '查看成图与画稿'
-                            : '读取画稿'}
+              {tool === 'nai_storyboard'
+                ? '漫画分镜'
+                : generate
+                  ? 'NovelAI 绘图'
+                  : propose
+                    ? '构图方案'
+                    : tool === 'nai_look'
+                      ? '查看图片'
+                      : tool === 'nai_edit'
+                        ? '修改提示词'
+                        : tool === 'nai_save'
+                          ? '保存成图'
+                          : tool === 'nai_tags'
+                            ? '查询标签'
+                            : result?.mode === 'comic'
+                              ? '读取漫画分镜'
+                              : Array.isArray(result?.review) &&
+                                  result.review.some((v) => v.vision === 'attached')
+                                ? '查看成图与画稿'
+                                : '读取画稿'}
             </strong>
             <span>
               {failed
@@ -337,19 +364,21 @@ export async function apply(context: HostContext) {
                   ? generate
                     ? '正在绘制…'
                     : '处理中…'
-                  : generate
-                    ? result?.status
-                      ? status[result.status]
-                      : '查看记录'
-                    : propose
-                      ? (result?.ideas?.length || 0) + ' 个待选'
-                      : tool === 'nai_look'
-                        ? '已读取'
-                        : tool === 'nai_save'
-                          ? (result?.path ?? '已保存')
-                          : tool === 'nai_tags'
-                            ? (result?.matches?.length ?? 0) + ' 个候选'
-                            : 'v' + (result?.base ?? '–')}
+                  : tool === 'nai_storyboard'
+                    ? (result?.count ?? 0) + ' 格待审'
+                    : generate
+                      ? result?.status
+                        ? status[result.status]
+                        : '查看记录'
+                      : propose
+                        ? (result?.ideas?.length || 0) + ' 个待选'
+                        : tool === 'nai_look'
+                          ? '已读取'
+                          : tool === 'nai_save'
+                            ? (result?.path ?? '已保存')
+                            : tool === 'nai_tags'
+                              ? (result?.matches?.length ?? 0) + ' 个候选'
+                              : 'v' + (result?.base ?? '–')}
             </span>
             {inspect && <button onClick={inspect}>详情</button>}
           </div>

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { comicWarnings } from '../core/comic.js'
 import {
   AlertCircle,
   ArrowUpRight,
@@ -346,7 +347,15 @@ export function Confirm({
 }) {
   const { state, session, run, note, modal, busy } = useDesk()
   const [loading, set] = useState(false)
-  const stale = v.revision !== state.rev
+  const stale =
+    !!v.comic !== !!state.comic ||
+    v.revision !== (v.comic ? state.comic?.rev : state.rev) ||
+    (!!v.comic && session.snapshot().dirty)
+  const page = state.comic?.book.pages.find((p) => p.id === v.comic?.page)
+  const panel = page?.panels.find((p) => p.id === v.comic?.panel)
+  const order = page?.panels.flatMap((p, i) =>
+    p.lines.filter((l) => l.text.trim()).map((l) => '第 ' + (i + 1) + ' 格 · ' + (l.speaker || '旁白'))
+  )
   function send() {
     if (loading || busy || stale) return
     if (!state.configured) {
@@ -359,7 +368,7 @@ export function Confirm({
       try {
         await session.mutate({ op: 'confirm', ticket: v.ticket })
         confirmed(v.ticket)
-        note('已提交一次请求，可继续编辑下一张画稿')
+        note(v.comic ? '已提交一次请求，回图后可在漫画中选用' : '已提交一次请求，可继续编辑下一张画稿')
       } finally {
         set(false)
         close()
@@ -368,7 +377,7 @@ export function Confirm({
   }
   return (
     <ModalBox
-      title={'确认' + actionLabel[v.action]}
+      title={v.comic ? '确认生成 · ' + v.recipe.title : '确认' + actionLabel[v.action]}
       close={() => {
         if (!loading) close()
       }}
@@ -397,6 +406,29 @@ export function Confirm({
               : '本次将向 NovelAI 发送下方内容，可能消耗 Anlas。费用未知，不会自动重试。'}
           </span>
         </div>
+        {v.comic && !stale && page && (
+          <>
+            <div className="ni-sheet ni-stack ni-tight">
+              <b>
+                {panel
+                  ? '单格文生图 · ' + (panel.title || '当前镜头')
+                  : '整页试稿 · ' + page.panels.length + ' 格'}
+              </b>
+              <small>
+                {panel
+                  ? '仅发送本格描述、角色与共用设置。主图和对白层留在本地，结果加入候选。'
+                  : page.nativeText && order?.length
+                    ? '原生带字 · ' + order.join(' → ')
+                    : '仅排版 · 不发送对白层。试稿单独保存，保留各格主图。'}
+              </small>
+            </div>
+            {comicWarnings(v.prompt, v.negative, v.recipe.characters).map((msg) => (
+              <p role="alert" key={msg} className="ni-warning">
+                {msg}
+              </p>
+            ))}
+          </>
+        )}
         {state.configured && <BalanceCheck preview={v} />}
         <GenerationSpecs d={v.recipe} upscale={v.action === 'upscale'} />
         {v.action !== 'upscale' && <PromptSummary d={v.recipe} />}

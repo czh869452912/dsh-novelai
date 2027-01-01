@@ -1,5 +1,6 @@
 import { chromium } from 'playwright-core'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { PNG } from 'pngjs'
 import assert from 'node:assert/strict'
 import { Library } from '../dist/server/library.js'
 import { Studio } from '../dist/server/service.js'
@@ -397,9 +398,11 @@ try {
   assert.match(await page.locator('.ni-modal').innerText(), /cottage/)
   await click('关闭')
   assert.equal(calls.length, 1)
+  await checkComics()
   assert.deepEqual(issues, [])
   console.log(
-    'Chrome · 320–1440 px · themes, roles, mask, preview, mock generation, tags, snippets, merge, gallery, persistence, prompt and result details OK'
+    (process.env.CHANNEL || 'chrome') +
+      ' · 320–1440 px · themes, roles, mask, preview, mock generation, tags, snippets, merge, gallery, persistence, prompt and result details OK'
   )
 } catch (e) {
   console.error(issues)
@@ -409,4 +412,154 @@ try {
 } finally {
   await browser.close()
   await app.close()
+}
+
+async function checkComics() {
+  const getPng = async (label) => {
+    const received = page.waitForEvent('download', { timeout: 30000 })
+    await click(label)
+    const file = await received
+    assert.match(file.suggestedFilename(), /^P01-最近的星-(有字|无字)\.png$/)
+    const bytes = readFileSync(await file.path())
+    const png = PNG.sync.read(bytes)
+    for (let at = 8; at + 12 <= bytes.length; at += 12 + bytes.readUInt32BE(at))
+      assert(!['tEXt', 'iTXt', 'zTXt', 'eXIf'].includes(bytes.toString('ascii', at + 4, at + 8)))
+    assert.deepEqual([png.width, png.height], [1200, 1680])
+    return png.data
+  }
+  await input('画稿标题').fill('通用原稿')
+  await click('漫画模式')
+  await wait('新建漫画')
+  await fit('comic start 320')
+  await click(/编辑示例/)
+  await wait('4 / 4 已选')
+  assert.equal(await button('新画稿').count(), 0)
+  for (const width of [320, 390, 684, 766, 912, 1024, 1440]) {
+    await size(width, width < 360 ? 640 : 850)
+    await fit('comic paper ' + width)
+  }
+  await shot('comic-editor')
+  await click('导出')
+  const original = await getPng('下载无字版')
+  const lettered = await getPng('下载有字版')
+  assert(!lettered.equals(original), 'lettering must affect the rendered page')
+  await click('关闭')
+  await click(/编辑第 2 格/)
+  await click('对白')
+  await input('对白 1').fill('离我最近的是哪颗星？')
+  await input('文字样式 1').selectOption('balloon')
+  await click('镜头')
+  await input('画面描述').fill('one telescope, night')
+  await click(/预览并生成本格/)
+  const modal = page.getByRole('dialog')
+  await modal.waitFor()
+  assert.match(await modal.innerText(), /one telescope/)
+  assert.doesNotMatch(await modal.innerText(), /哪颗星|starry sky|cottage/)
+  assert.equal(calls.length, 1)
+  await click('确认生成 1 张')
+  await wait('本格选片 · 2')
+  assert.equal(await button('选用候选图 2').getAttribute('aria-pressed'), 'true')
+  await click('选用候选图 1')
+  await click('导出')
+  const chosen = await getPng('下载无字版')
+  assert(!chosen.equals(original), 'the picked image must be visible')
+  // Changing panel two must leave all other pixels untouched.
+  for (let y = 0; y < 1680; y++) {
+    const start = y * 1200 * 4
+    const edges =
+      y >= 482 && y < 984
+        ? [
+            [0, 52],
+            [590, 1200]
+          ]
+        : [[0, 1200]]
+    for (const [left, right] of edges) {
+      const row = (buf) => buf.subarray(start + left * 4, start + right * 4)
+      assert(row(chosen).equals(row(original)), 'other panel changed on line ' + y)
+    }
+  }
+  await click('关闭')
+  await click('角色')
+  await click('新建角色')
+  await input('角色姓名').fill('小月')
+  await input('外观').fill('short hair')
+  await input('本格动作').fill('looking up')
+  await click('页面')
+  await click('预览整页请求')
+  await modal.waitFor()
+  assert.match(await modal.innerText(), /Text:[\s\S]*离我最近的是哪颗星/)
+  await click('返回编辑')
+  await click('添加漫画页')
+  await input('分镜文本').fill('snowy station｜小月：到了吗？\na train')
+  await click('拆成分镜')
+  await wait('0 / 2 已选')
+  await click('对白')
+  assert.equal(await input('说话人 1').inputValue(), '小月')
+  assert.equal(await input('对白 1').inputValue(), '到了吗？')
+  await click('导出')
+  await wait('请先为第 1、2 格选主图。')
+  assert(await button('下载有字版').isDisabled())
+  await click('去第 2 格选图')
+  assert.equal(await input('画面描述').inputValue(), 'a train')
+  await click('选图或导入')
+  await wait('漫画画库')
+  await modal.locator('.ni-thumb').first().waitFor()
+  assert.equal(await modal.locator('.ni-thumb').count(), 1)
+  await click('通用画库')
+  await modal.locator('.ni-thumb').nth(1).waitFor()
+  await modal.locator('.ni-thumb .ni-block').first().click()
+  await wait('1 / 2 已选')
+  await click('补下一格')
+  assert.equal(await input('画面描述').inputValue(), 'snowy station')
+  await click('选图或导入')
+  await chooseFile('导入漫画画库', 'assets/icon.png')
+  await wait('2 / 2 已选')
+  await click('页面')
+  await input('阅读方向').selectOption('rtl')
+  await input('分格模板').selectOption('strip')
+  await click('通用模式')
+  await input('画稿标题').waitFor()
+  assert.equal(await input('画稿标题').inputValue(), '通用原稿')
+  assert.equal(await input('画面描述').inputValue(), 'cottage')
+  await click('漫画模式')
+  await wait('2 / 2 已选')
+  await click('页面')
+  assert.equal(await input('阅读方向').inputValue(), 'rtl')
+  assert.equal(await input('分格模板').inputValue(), 'strip')
+  await click('上一漫画页')
+  await page.reload()
+  await wait('4 / 4 已选')
+  await click('第 2 格')
+  assert.equal(await button('选用候选图 1').getAttribute('aria-pressed'), 'true')
+  await click('对白')
+  assert.equal(await input('对白 1').inputValue(), '离我最近的是哪颗星？')
+  await input('对白 1').fill('云'.repeat(500))
+  await click('导出')
+  await wait('第 2 格文字超框，请减小字号或精简对白。')
+  assert(await button('下载有字版').isDisabled())
+  assert(await button('下载无字版').isEnabled())
+  await click('调整第 2 格文字')
+  await click('漫画版本')
+  await click(/^v1\s/)
+  await click('恢复为新版本')
+  await modal.waitFor({ state: 'detached' })
+  await click('第 2 格')
+  await click('对白')
+  assert.equal(await input('对白 1').inputValue(), '「哪颗星离我们最近？」')
+  await click('删除本格')
+  await click('确认删除')
+  await wait('3 / 3 已选')
+  await click('删除本页')
+  await click('确认删除')
+  await wait('新建漫画')
+  await click('漫画版本')
+  await click(/^v1\s/)
+  await click('恢复为新版本')
+  await wait('4 / 4 已选')
+  await click('第 2 格')
+  await wait('本格选片 · 2')
+  assert.equal(calls.length, 2)
+  console.log(
+    'Comics · separate workspaces, panel generation, cast, page preview, lettering, pixel isolation, two PNG exports and reload OK'
+  )
 }

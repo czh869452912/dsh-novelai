@@ -66,6 +66,8 @@ export function saveTool(ctx: Context, db: Library) {
         throw Error('请指定有效的 PNG 路径，以及 image 或 back 中的一项')
       const { image, back, path } = parsed.data
       const pic = db.picture(session.id, image ?? db.resultId(session.id, back!))
+      if (db.comics.ownsImage(pic.id) !== db.comics.active(session.id))
+        throw Error('请在图片所属模式中保存原图')
       if (!pic.job || !['result', 'upscale'].includes(pic.kind)) throw Error('仅可保存当前会话生成的图片')
       const { signal } = exec
       const fs = ctx.fs

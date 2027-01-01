@@ -1,5 +1,6 @@
 import type { ChatReference, Group, Picture, Recipe, Rpc, StudioState } from '../core/recipe.js'
 import { diff } from '../core/recipe.js'
+import type { ComicBook } from '../core/comic.js'
 export type Host = {
   rpc: Rpc
   quote?: (ref: ChatReference) => void
@@ -12,6 +13,7 @@ type Snapshot = {
   dirty: boolean
   error: string
   busy: boolean
+  switching?: boolean
   focus?:
     { id: string; n: number; kind: 'idea' } | { kind: 'connection' } | { kind: 'image'; picture: Picture }
 }
@@ -50,6 +52,9 @@ export class Session {
   private changes = 0
   private label = '手动编辑'
   private saving?: Promise<void>
+  // View state stays local. Selecting another panel or drafting an outline
+  // should never invalidate a pending proposal or write into the other mode.
+  readonly comicView = { page: '', panel: '', outline: '' }
   private writing?: Promise<StudioState>
   private refreshId = 0
   private refreshing?: Promise<void>
@@ -156,18 +161,25 @@ export class Session {
       if (seq === this.refreshId) this.set({ error: explain(e) })
     }
   }
-  change(patch: Partial<Recipe>, locks?: Group[], label = '手动编辑') {
-    const data = this.state.data
-    if (!data) return
+  private edit(data: StudioState, label: string) {
     this.refreshId++
     this.changes++
     this.label = label
-    this.set({
-      data: { ...data, draft: { ...data.draft, ...patch }, locks: locks ?? data.locks },
-      dirty: true
-    })
+    this.set({ data, dirty: true })
     clearTimeout(this.saveTimer)
     this.saveTimer = setTimeout(() => void this.flush().catch(() => {}), 500)
+  }
+  change(patch: Partial<Recipe>, locks?: Group[], label = '手动编辑') {
+    const data = this.state.data
+    if (!data || data.comic || this.state.switching) return
+    this.edit({ ...data, draft: { ...data.draft, ...patch }, locks: locks ?? data.locks }, label)
+  }
+  changeComic(update: (book: ComicBook) => void) {
+    const data = this.state.data
+    if (!data?.comic || this.state.switching) return
+    const book = structuredClone(data.comic.book)
+    update(book)
+    this.edit({ ...data, comic: { ...data.comic, book } }, '漫画编辑')
   }
   async flush(): Promise<void> {
     clearTimeout(this.saveTimer)
@@ -179,12 +191,19 @@ export class Session {
     if (!this.state.dirty) return
     const persist = async () => {
       while (this.state.dirty && this.state.data) {
-        const { draft, locks, rev } = this.state.data,
+        const { draft, locks, rev, comic } = this.state.data,
           seq = this.changes
         try {
-          const saved = await this.host.rpc({ op: 'save', draft, locks, rev, label: this.label })
+          const saved = await this.host.rpc(
+            comic
+              ? { op: 'comicSave', book: comic.book, rev: comic.rev }
+              : { op: 'save', draft, locks, rev, label: this.label }
+          )
           if (this.changes === seq) this.set({ data: saved, dirty: false, error: '' })
-          else {
+          else if (comic) {
+            if (!saved.comic || !this.state.data.comic) throw Error('漫画模式已切换，请先备份并重新载入')
+            this.set({ data: { ...saved, comic: { ...saved.comic, book: this.state.data.comic.book } } })
+          } else {
             // Preserve subsequent keystrokes without losing fields synchronized
             // from a just-completed generation by the server.
             const local = this.state.data
@@ -206,7 +225,10 @@ export class Session {
   async mutate(action: { op: string; [k: string]: unknown }) {
     if (this.state.busy) throw Error('请等待当前操作完成')
     this.refreshId++
-    this.set({ busy: true })
+    this.set({
+      busy: true,
+      switching: action.op === 'workspace' || action.op === 'comicReview' || action.op === 'comicRestore'
+    })
     try {
       // Revocation must still work when the draft cannot be saved (e.g. a revision conflict).
       if (action.op === 'direct' && action.enabled === false) {
@@ -218,11 +240,19 @@ export class Session {
       await this.flush()
       const before = this.state.data!
       const replacesDraft = action.op === 'review' || action.op === 'reset'
-      this.writing = this.host.rpc({ ...action, ...(replacesDraft ? { rev: before.rev } : {}) })
+      this.writing = this.host.rpc({
+        ...action,
+        ...(replacesDraft ? { rev: before.rev } : {}),
+        ...(action.op === 'comicReview' ? { rev: before.comic?.rev } : {})
+      })
       const result = await this.writing
       if (this.state.dirty) {
         const local = this.state.data!
-        if (!replacesDraft && result.rev !== before.rev) {
+        if (local.comic && result.comic && before.comic?.rev === result.comic.rev) {
+          this.set({ data: { ...result, comic: { ...result.comic, book: local.comic.book } }, error: '' })
+          return result
+        }
+        if (result.comic || local.comic || (!replacesDraft && result.rev !== before.rev)) {
           this.set({ error: '草稿已在另一处更新，请先备份并重新载入' })
           return result
         }
@@ -239,7 +269,7 @@ export class Session {
       return result
     } finally {
       this.writing = undefined
-      this.set({ busy: false })
+      this.set({ busy: false, switching: false })
     }
   }
 }

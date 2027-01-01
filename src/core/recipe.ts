@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { ComicState, ComicTarget } from './comic.js'
 
 export const models = [
   'nai-diffusion-5-full',
@@ -308,6 +309,8 @@ export type Job = {
   acknowledged?: number
 }
 export type StudioState = {
+  comic?: ComicState
+  otherJob?: 'running' | 'unknown'
   rev: number
   stamp: number
   draft: Recipe
@@ -321,6 +324,7 @@ export type StudioState = {
   connection?: 'session' | 'environment' | 'none'
 }
 export type Preview = {
+  comic?: ComicTarget
   ticket: string
   revision: number
   action: keyof typeof actionLabel
