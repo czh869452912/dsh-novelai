@@ -24,6 +24,8 @@ import {
 } from '../core/recipe.js'
 import { encode, makeMask, MB, readPng, thumbnail } from './pixels.js'
 import type { ResultImage } from './transport.js'
+import type { ComicTarget } from '../core/comic.js'
+import { ComicStore } from './comics.js'
 
 export const sessionId = z
   .string()
@@ -53,6 +55,7 @@ const limitBytes = (v: unknown, n: number) => {
 
 export class Library {
   private db: DatabaseSync
+  readonly comics: ComicStore
   constructor(file: string) {
     if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
     this.db = new DatabaseSync(file)
@@ -103,6 +106,7 @@ export class Library {
       this.db.exec('ALTER TABLE chat_draws ADD COLUMN base_rev INTEGER')
     if (!columns.some((c) => c.name === 'draft_rev'))
       this.db.exec('ALTER TABLE chat_draws ADD COLUMN draft_rev INTEGER')
+    this.comics = new ComicStore(this.db, (work) => this.atomic(work))
   }
   close() {
     this.db.close()
@@ -137,7 +141,7 @@ export class Library {
       `SELECT CASE WHEN c.job IS NOT NULL AND c.base_rev IS NULL THEN j.id END AS job
        FROM desks d JOIN jobs j ON j.sid=d.sid
        LEFT JOIN chat_draws c ON c.job=j.id AND c.sid=j.sid
-       WHERE d.sid=? AND d.rev=0 AND j.status='success'
+       WHERE d.sid=? AND d.rev=0 AND j.status='success' AND NOT EXISTS(SELECT 1 FROM comic_jobs WHERE job=j.id)
        ORDER BY j.created DESC,j.rowid DESC LIMIT 1`,
       sid
     )
@@ -179,6 +183,7 @@ export class Library {
   private validateSources(sid: string, d: Recipe) {
     for (const key of mediaIds(d)) {
       const p = this.picture(sid, key)
+      if (this.comics.ownsImage(key)) throw Error('请在漫画模式中使用漫画素材')
       if (
         (key === d.mask) !== (p.kind === 'mask') ||
         (key === d.mask && (key === d.source || d.references.some((r) => r.image === key)))
@@ -212,6 +217,7 @@ export class Library {
   }
   reset(sid: string, rev: number) {
     this.atomic(() => {
+      this.comics.assertMode(sid, false)
       this.desk(sid, rev)
       this.record(sid, emptyRecipe(), [], rev, '新画稿')
       this.run("UPDATE ideas SET status='dismissed' WHERE sid=? AND status='pending'", sid)
@@ -219,6 +225,7 @@ export class Library {
   }
   save(sid: string, rev: number, draft: Recipe, locks: Group[], label = '手动编辑') {
     this.atomic(() => {
+      this.comics.assertMode(sid, false)
       const now = this.desk(sid)
       if (now.rev !== rev) {
         // An input debounce can straddle the arrival of a drawing. Rebase only
@@ -273,6 +280,7 @@ export class Library {
     }))
   }
   private agentEdit(sid: string, current: ReturnType<Library['desk']>, next: Recipe) {
+    this.comics.assertMode(sid, false)
     const { draft, locks } = current
     const changed = diff(draft, next)
     const protectedFields = lockedKeys(locks)
@@ -312,6 +320,7 @@ export class Library {
       start = proposal.after
     } else if (image) {
       const pic = this.picture(sid, image)
+      if (this.comics.ownsImage(image)) throw Error('漫画成图不能作为通用直出的起点')
       const job = pic.job && this.history(sid, 0, pic.job)[0]
       if (!job || job.action !== 'generate') throw Error('仅可沿用当前会话的文生图配方')
       start = { ...job.recipe, seed: pic.seed ?? job.recipe.seed }
@@ -359,6 +368,7 @@ export class Library {
   }
   review(sid: string, rev: number, id: string, keys: Field[] | null) {
     this.atomic(() => {
+      this.comics.assertMode(sid, false)
       const item = this.ideas(sid, id)[0]
       if (!item) throw Error('方案已处理或不属于当前会话')
       if (keys) {
@@ -455,7 +465,7 @@ export class Library {
       thumb
     )
   }
-  upload(sid: string, name: string, bytes: Buffer, mask = false) {
+  upload(sid: string, name: string, bytes: Buffer, mask = false, comic = false) {
     if (bytes.length > 16 * MB) throw Error('导入图片超过 16 MB')
     const pixels = readPng(bytes)
     const p: Picture = {
@@ -473,12 +483,14 @@ export class Library {
       thumb = thumbnail(pixels)
     if (raw.length > 20 * MB) throw Error('转为 PNG 后图片过大，请先缩小原图')
     this.atomic(() => {
+      this.comics.assertMode(sid, comic)
       this.putPicture(sid, p, raw, thumb)
+      if (comic) this.comics.markImage(p.id)
       this.bump(sid)
     })
     return p
   }
-  gallery(sid: string, offset = 0, filter = 'all', search = '') {
+  gallery(sid: string, offset = 0, filter = 'all', search = '', comic = false) {
     const where =
       filter === 'star'
         ? ' AND star=1'
@@ -491,6 +503,8 @@ export class Library {
       'SELECT ' +
         pictureFields +
         " FROM pictures WHERE sid=? AND kind!='mask'" +
+        (comic ? ' AND EXISTS' : ' AND NOT EXISTS') +
+        '(SELECT 1 FROM comic_images WHERE picture=pictures.id)' +
         where +
         ' AND instr(lower(name),lower(?))>0 ORDER BY created DESC,rowid DESC LIMIT 48 OFFSET ?',
       sid,
@@ -504,6 +518,7 @@ export class Library {
     return this.all<{ image: string; name: string; seed: number | null; created: number; version: number }>(
       `SELECT id AS image, name, seed, created, row_number() OVER (ORDER BY created, rowid) AS version
         FROM pictures WHERE sid=? AND kind='result' AND job IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM comic_images WHERE picture=pictures.id)
         ORDER BY created DESC,rowid DESC LIMIT ? OFFSET ?`,
       sid,
       limit,
@@ -520,14 +535,17 @@ export class Library {
     return this.one<{ id: string }>(
       `SELECT p.id FROM pictures p JOIN jobs j ON p.job=j.id AND p.sid=j.sid
        WHERE p.sid=? AND j.action='generate' AND json_array_length(j.recipe,'$.references')=0
+       AND NOT EXISTS(SELECT 1 FROM comic_images WHERE picture=p.id)
        ORDER BY p.created DESC,p.rowid DESC LIMIT 1`,
       sid
     )?.id
   }
-  history(sid: string, offset = 0, job?: string): Job[] {
+  history(sid: string, offset = 0, job?: string, comic = false): Job[] {
     const rows = this.all<RawJob>(
       'SELECT id,created,action,status,recipe,message,(receipt IS NOT NULL) AS recoverable,acknowledged,EXISTS(SELECT 1 FROM chat_draws WHERE job=jobs.id) AS direct,(SELECT draft_rev FROM chat_draws WHERE job=jobs.id) AS draftRev FROM jobs WHERE sid=?' +
-        (job ? ' AND id=?' : '') +
+        (job
+          ? ' AND id=?'
+          : (comic ? ' AND EXISTS' : ' AND NOT EXISTS') + '(SELECT 1 FROM comic_jobs WHERE job=jobs.id)') +
         ' ORDER BY created DESC,rowid DESC LIMIT 16 OFFSET ?',
       sid,
       ...(job ? [job] : []),
@@ -547,12 +565,20 @@ export class Library {
   }
   state(sid: string, configured: boolean): StudioState {
     const current = this.desk(sid)
+    const comic = this.comics.active(sid)
+    const otherJob = this.one<{ status: 'running' | 'unknown' }>(
+      "SELECT status FROM jobs WHERE sid=? AND (status='running' OR (status='unknown' AND acknowledged=0)) AND EXISTS(SELECT 1 FROM comic_jobs WHERE job=jobs.id) != ? LIMIT 1",
+      sid,
+      Number(comic)
+    )?.status
     const uploads = this.gallery(sid, 0, 'upload').slice(0, 12)
     return {
       ...current,
       proposals: this.ideas(sid),
       snippets: this.snippets(sid),
-      jobs: this.history(sid),
+      jobs: this.history(sid, 0, undefined, comic),
+      ...(comic ? { comic: this.comics.state(sid) } : {}),
+      ...(otherJob ? { otherJob } : {}),
       uploads,
       configured
     }
@@ -565,10 +591,12 @@ export class Library {
     )
     return row ? this.history(sid, 0, row.job)[0] : undefined
   }
-  begin(sid: string, job: Job, rev: number, request?: DrawRequest) {
+  begin(sid: string, job: Job, rev: number, request?: DrawRequest, comic?: ComicTarget) {
     recipe.parse(job.recipe)
     this.atomic(() => {
-      this.desk(sid, rev)
+      this.comics.assertMode(sid, !!comic)
+      if (!comic) this.desk(sid, rev)
+      if (comic && request) throw Error('漫画模式仅支持手动确认')
       if (request && this.chatJob(sid, request.id)) throw Error('这条绘图指令已提交，请查看原生成记录')
       if (request?.idea && this.ideas(sid, request.idea)[0]?.base !== rev)
         throw Error('方案已处理或版本已变更，本次未出图')
@@ -585,6 +613,7 @@ export class Library {
         job.action,
         JSON.stringify(job.recipe)
       )
+      if (comic) this.comics.bind(sid, job.id, rev, comic)
       if (request)
         this.run(
           'INSERT INTO chat_draws(sid,request,job,base_rev) VALUES(?,?,?,?)',
@@ -648,13 +677,14 @@ export class Library {
       )
         throw Error('该回执已经处理')
       for (const { index, width, height, seed, bytes, thumb } of images) {
+        const pictureId = uuid()
         const name =
           (job.recipe.title || job.recipe.prompt.slice(0, 40) || '新画稿') +
           (images.length > 1 ? ' · ' + (index + 1) : '')
         this.putPicture(
           sid,
           {
-            id: uuid(),
+            id: pictureId,
             name,
             width,
             height,
@@ -667,6 +697,7 @@ export class Library {
           bytes,
           thumb
         )
+        if (this.comics.ownsJob(sid, job.id)) this.comics.markImage(pictureId)
       }
       const chat = this.one<{ base: number | null }>(
         'SELECT base_rev AS base FROM chat_draws WHERE sid=? AND job=?',

@@ -44,7 +44,7 @@ export function filePicker(types = 'image/png,image/jpeg,image/webp') {
     field.click()
   })
 }
-export async function upload(api: Rpc, file: File, mask = false) {
+export async function upload(api: Rpc, file: File, mask = false, comic = false) {
   if (!['image/png', 'image/webp', 'image/jpeg'].includes(file.type) || file.size > 25 * 1024 * 1024)
     throw Error('请选择 25 MB 以内的 PNG、JPG 或 WebP')
   const source = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => {
@@ -60,7 +60,13 @@ export async function upload(api: Rpc, file: File, mask = false) {
     const data = canvas.toDataURL('image/png').split(',')[1]
     if (!data || data.length > Math.ceil((16 * 1024 * 1024) / 3) * 4)
       throw Error('转换后的 PNG 超过 16 MB，请先缩小图片')
-    return await api<Picture>({ op: 'upload', mask, name: file.name.slice(0, 160) || '导入图片', data })
+    return await api<Picture>({
+      op: 'upload',
+      mask,
+      comic,
+      name: file.name.slice(0, 160) || '导入图片',
+      data
+    })
   } finally {
     source.close()
     canvas.width = canvas.height = 1

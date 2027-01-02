@@ -26,13 +26,22 @@ import { GenerationSpecs, PromptSummary } from './Dialogs.js'
 import { IconButton, ModalBox, PictureImg, download, loadImage, time, useDesk } from './ui.js'
 
 export type Usage = 'source' | 'ref' | 'view' | 'metadata'
-export function Gallery({ pick, close }: { pick?: Usage; close?: () => void }) {
+export function Gallery({
+  pick,
+  close,
+  onPick
+}: {
+  pick?: Usage
+  close?: () => void
+  onPick?: (p: Picture) => void
+}) {
   const { api, state, view, setSource, addRef, run, modal, note, session } = useDesk()
   const [filter, filterBy] = useState('all')
   const [search, set] = useState('')
   const [offset, go] = useState(0)
   const [pictures, list] = useState<Picture[]>([])
   const [ready, loaded] = useState(false)
+  const [comic, comicOnly] = useState(!!onPick)
   const [a, pin] = useState<Picture>()
   const [b, compare] = useState<Picture>()
   const [split, move] = useState(50)
@@ -42,7 +51,7 @@ export function Gallery({ pick, close }: { pick?: Usage; close?: () => void }) {
     const timer = setTimeout(
       () =>
         run(async () => {
-          const next = await api<Picture[]>({ op: 'gallery', filter, search, offset })
+          const next = await api<Picture[]>({ op: 'gallery', filter, search, offset, comic })
           if (active) {
             list(next)
             loaded(true)
@@ -54,7 +63,7 @@ export function Gallery({ pick, close }: { pick?: Usage; close?: () => void }) {
       active = false
       clearTimeout(timer)
     }
-  }, [state.stamp, filter, search, offset])
+  }, [state.stamp, filter, search, offset, comic])
   function use(p: Picture) {
     if (!pick && a) {
       if (a.id === p.id) {
@@ -64,7 +73,8 @@ export function Gallery({ pick, close }: { pick?: Usage; close?: () => void }) {
       compare(p)
       return
     }
-    if (pick === 'source') setSource(p)
+    if (onPick) onPick(p)
+    else if (pick === 'source') setSource(p)
     else if (pick === 'ref') addRef(p)
     else view(p)
     close?.()
@@ -73,7 +83,7 @@ export function Gallery({ pick, close }: { pick?: Usage; close?: () => void }) {
     run(async () => {
       const file = await filePicker()
       if (!file) return
-      const p = await upload(api, file)
+      const p = await upload(api, file, false, !!onPick)
       use(p)
       if (!pick) note('已导入画库')
     })
@@ -186,6 +196,26 @@ export function Gallery({ pick, close }: { pick?: Usage; close?: () => void }) {
   }
   return (
     <div className={'ni-gallery' + (pick ? ' ni-picker' : '')}>
+      {onPick && (
+        <div className="ni-seg">
+          {[true, false].map((v) => (
+            <button
+              key={String(v)}
+              aria-pressed={comic === v}
+              onClick={() => {
+                if (comic !== v) {
+                  list([])
+                  loaded(false)
+                  go(0)
+                  comicOnly(v)
+                }
+              }}
+            >
+              {v ? '漫画画库' : '通用画库'}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="ni-row ni-wrap">
         <div className="ni-search ni-grow">
           <Search />
@@ -207,7 +237,7 @@ export function Gallery({ pick, close }: { pick?: Usage; close?: () => void }) {
         )}
         <button onClick={uploadFile} className={pick ? 'ni-primary' : ''}>
           <Upload />
-          从本机导入
+          {onPick ? '导入漫画画库' : '从本机导入'}
         </button>
       </div>
       <div className="ni-between ni-wrap">
@@ -294,6 +324,7 @@ export function Gallery({ pick, close }: { pick?: Usage; close?: () => void }) {
 }
 export function HistoryBox({ close }: { close: () => void }) {
   const { state, api, run, session, note, view } = useDesk()
+  const [large, show] = useState<Picture>()
   const [offset, go] = useState(0)
   const [older, set] = useState<Job[]>([])
   const [inspect, select] = useState<Job>()
@@ -308,6 +339,13 @@ export function HistoryBox({ close }: { close: () => void }) {
     unknown: '结果未知',
     failed: '未成功'
   }
+  if (inspect && state.comic)
+    return (
+      <ModalBox title="漫画生成参数" close={() => select(undefined)}>
+        <GenerationSpecs d={inspect.recipe} />
+        <PromptSummary d={inspect.recipe} />
+      </ModalBox>
+    )
   if (inspect)
     return (
       <ImportSettings
@@ -335,6 +373,7 @@ export function HistoryBox({ close }: { close: () => void }) {
       }
     >
       <div className="ni-stack">
+        {large && <Viewer picture={large} api={api} close={() => show(undefined)} />}
         {!jobs.length && <p>暂无生成记录。</p>}
         {jobs.map((j) => (
           <section className="ni-sheet ni-stack ni-tight" key={j.id}>
@@ -353,7 +392,11 @@ export function HistoryBox({ close }: { close: () => void }) {
             {j.images.length > 0 && (
               <div className="ni-row ni-wrap">
                 {j.images.map((p) => (
-                  <button key={p.id} className="ni-image-btn" onClick={() => view(p)}>
+                  <button
+                    key={p.id}
+                    className="ni-image-btn"
+                    onClick={() => (state.comic ? show(p) : view(p))}
+                  >
                     <PictureImg thumb id={p.id} className="ni-square" name={p.name} />
                   </button>
                 ))}
@@ -378,7 +421,9 @@ export function HistoryBox({ close }: { close: () => void }) {
                   已核对账户，解除限制
                 </button>
               )}
-              {j.action !== 'upscale' && <button onClick={() => select(j)}>复用设置</button>}
+              {j.action !== 'upscale' && (
+                <button onClick={() => select(j)}>{state.comic ? '查看参数' : '复用设置'}</button>
+              )}
             </div>
           </section>
         ))}

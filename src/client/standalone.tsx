@@ -4,9 +4,10 @@ import { Session } from './session.js'
 import { App } from './App.js'
 import type { Rpc } from '../core/recipe.js'
 import css from './style.css'
+import comicCss from './comic/comic.css'
 
 const style = document.createElement('style')
-style.textContent = css
+style.textContent = css + comicCss
 document.head.append(style)
 const token = document.querySelector('meta[name=studio]')!.getAttribute('content')!
 const rpc: Rpc = async (action) => {

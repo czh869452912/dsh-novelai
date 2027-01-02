@@ -54,6 +54,7 @@ import { Gallery, HistoryBox, ImageDetail, type Usage } from './Gallery.js'
 import { Stage } from './Stage.js'
 import { Confirm, Connection, PromptSummary } from './Dialogs.js'
 import { sampleRecipe } from './samples.js'
+import { ComicWorkspace } from './comic/Workspace.js'
 
 function preferred() {
   try {
@@ -145,7 +146,7 @@ export function App({ session }: { session: Session }) {
   }
   useEffect(() => () => clearTimeout(pending.current), [])
   useEffect(() => {
-    if (!state) return
+    if (!state || state.comic) return
     const latest = state.jobs[0]
     if (first.current) {
       choosePic(state.jobs.flatMap((j) => j.images)[0])
@@ -173,6 +174,11 @@ export function App({ session }: { session: Session }) {
   }, [state?.stamp, jobID, modal])
   useEffect(() => {
     if (!focus || !state) return
+    if (state.comic && focus.kind !== 'connection') {
+      session.clearFocus()
+      note('当前在漫画模式，请切回通用查看原画稿')
+      return
+    }
     expand(false)
     if (focus.kind === 'image') view(focus.picture)
     if (focus.kind === 'connection') open('connection')
@@ -181,6 +187,18 @@ export function App({ session }: { session: Session }) {
       navigate('ideas')
     }
   }, [focus, !!state])
+  const wasComic = useRef<boolean | undefined>(undefined)
+  useEffect(() => {
+    if (!state) return
+    const prev = wasComic.current
+    wasComic.current = !!state.comic
+    if (prev === undefined || prev === wasComic.current) return
+    open(null)
+    showPreview(undefined)
+    picker(undefined)
+    applyFields(undefined)
+    expand(false)
+  }, [!!state, !!state?.comic])
   if (!state)
     return (
       <div className="nai" data-mode={mode}>
@@ -201,6 +219,14 @@ export function App({ session }: { session: Session }) {
     )
 
   const d = state.draft
+  const comic = state.comic
+  function changeWorkspace() {
+    run(async () => {
+      await session.mutate({ op: 'workspace', mode: comic ? 'general' : 'comic' })
+      session.clearFocus()
+      notify('')
+    })
+  }
   const change: DeskContext['change'] = (patch, label) => session.change(patch, undefined, label)
   function setSource(p: Picture) {
     if (d.source !== p.id) {
@@ -278,6 +304,7 @@ export function App({ session }: { session: Session }) {
   const needsCheck = state.jobs.find((j) => j.status === 'unknown' && !j.acknowledged)
   const lastFailed = ['failed', 'partial'].includes(state.jobs[0]?.status)
   function preview(upscale?: string) {
+    if (state?.otherJob) return note('请先在漫画模式中核对未完成的请求')
     if (!upscale && invalid) {
       switchTab(issueTab(invalid.key))
       note(invalid.message)
@@ -335,30 +362,50 @@ export function App({ session }: { session: Session }) {
           if (e.key === 'Escape' && expanded && !hasOverlay) expand(false)
         }}
       >
-        <div className="ni-desk" data-expanded={expanded || undefined}>
+        <div className="ni-desk" inert={snapshot.switching} data-expanded={expanded || undefined}>
           <header className="ni-bar">
             <div className="ni-brand">
               <Logo />
               <h1>
                 NovelAI <span>画台</span>
               </h1>
+              <div role="group" aria-label="创作模式" className="ni-seg ni-modes">
+                <button
+                  aria-label="通用模式"
+                  aria-pressed={!comic}
+                  disabled={busy}
+                  onClick={() => comic && changeWorkspace()}
+                >
+                  通用
+                </button>
+                <button
+                  aria-label="漫画模式"
+                  aria-pressed={!!comic}
+                  disabled={busy}
+                  onClick={() => !comic && changeWorkspace()}
+                >
+                  漫画
+                </button>
+              </div>
             </div>
-            <nav className="ni-nav" aria-label="画台导航">
-              {nav
-                .filter(
-                  ([key]) =>
-                    key !== 'ideas' || state.proposals.length || page === 'ideas' || session.host.demo
-                )
-                .map(([key, title, Icon]) => (
-                  <button key={key} aria-pressed={page === key} onClick={() => goto(key)}>
-                    <Icon />
-                    {title}
-                    {key === 'ideas' && !!state.proposals.length && (
-                      <span className="ni-count">{state.proposals.length}</span>
-                    )}
-                  </button>
-                ))}
-            </nav>
+            {!comic && (
+              <nav className="ni-nav" aria-label="画台导航">
+                {nav
+                  .filter(
+                    ([key]) =>
+                      key !== 'ideas' || state.proposals.length || page === 'ideas' || session.host.demo
+                  )
+                  .map(([key, title, Icon]) => (
+                    <button key={key} aria-pressed={page === key} onClick={() => goto(key)}>
+                      <Icon />
+                      {title}
+                      {key === 'ideas' && !!state.proposals.length && (
+                        <span className="ni-count">{state.proposals.length}</span>
+                      )}
+                    </button>
+                  ))}
+              </nav>
+            )}
             <div className="ni-row ni-tight ni-top-actions">
               <button
                 className="ni-connection"
@@ -388,14 +435,31 @@ export function App({ session }: { session: Session }) {
             <div className="ni-error ni-row ni-wrap" role="alert">
               <AlertCircle />
               <span className="ni-grow">{error}</span>
-              <button onClick={() => downloadText(JSON.stringify(d, null, 2), '画稿备份.json')}>
+              <button
+                onClick={() =>
+                  downloadText(
+                    JSON.stringify(comic?.book ?? d, null, 2),
+                    comic ? '漫画备份.json' : '画稿备份.json'
+                  )
+                }
+              >
                 备份当前稿
               </button>
               {dirty && <button onClick={() => run(() => session.flush())}>重试保存</button>}
               <button onClick={() => run(() => session.refresh(true))}>放弃本地修改并重载</button>
             </div>
           )}
-          {page === 'draw' ? (
+          {state.otherJob && (
+            <div role="status" className="ni-warning">
+              {comic ? '通用' : '漫画'}模式
+              {state.otherJob === 'running'
+                ? '有请求正在生成，请稍后再提交'
+                : '有待核对的请求，请切回该模式检查生成记录'}
+            </div>
+          )}
+          {comic ? (
+            <ComicWorkspace comic={comic} dirty={dirty} />
+          ) : page === 'draw' ? (
             <div className="ni-work">
               <Stage
                 {...{ sample, pickSample, picture, expanded, loadSample }}
@@ -497,7 +561,7 @@ export function App({ session }: { session: Session }) {
                   />
                   <button
                     className="ni-primary ni-generate"
-                    disabled={preparing || busy || !!running}
+                    disabled={preparing || busy || !!running || !!state.otherJob}
                     onClick={() => preview()}
                   >
                     {running || preparing ? <LoaderCircle className="ni-spin" /> : <WandSparkles />}
@@ -565,7 +629,27 @@ export function App({ session }: { session: Session }) {
             </p>
           </ModalBox>
         )}
-        {modal === 'info' && (
+        {modal === 'info' && comic && (
+          <ModalBox title="使用漫画模式" close={close}>
+            <div className="ni-stack">
+              <h3>分镜和选片</h3>
+              <p>
+                逐行起稿或在 DSH
+                主对话要求拆分镜。每格可单独生成，也能从本机导入或选用通用画库图片。点击候选设为主图，调整裁切和对白后导出
+                PNG。
+              </p>
+              <h3>手动确认，独立保存</h3>
+              <p>
+                漫画模式暂停对话直出。生成本格和整页试稿均需逐次确认，可能消耗额度。切回通用模式后恢复原稿与原直出设置。两种模式使用本会话同一个连接。
+              </p>
+              <h3>图片与对话</h3>
+              <p>
+                漫画脚本与角色卡可由本会话的模型读取。漫画文生图可按图片编号回看。本机导入的图片不会自动提供给模型。排版、选图和导出由浏览器在本地完成。
+              </p>
+            </div>
+          </ModalBox>
+        )}
+        {modal === 'info' && !comic && (
           <ModalBox title="使用 NovelAI 画台" close={close}>
             <div className="ni-stack">
               {session.host.quote && (

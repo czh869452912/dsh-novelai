@@ -13,6 +13,7 @@ mkdirSync('.lab', { recursive: true })
 const root = resolve('.lab')
 const home = mkdtempSync(join(root, 'web-test-'))
 const chatOnly = process.env.NAI_TEST_CHAT === '1' || process.argv.includes('--chat-only')
+const comic = process.argv.includes('--comic')
 const standard = process.argv.includes('--standard')
 const workflow = process.argv.includes('--workflow')
 const general = standard || workflow
@@ -21,7 +22,7 @@ const env = {
   ...environment(home),
   DSH_WORLD_DB: join(home, 'world-qa.db'),
   DSH_NOVELAI_DB: join(home, 'qa.db'),
-  NOVELAI_TOKEN: chatOnly ? key : '',
+  NOVELAI_TOKEN: chatOnly || comic ? key : '',
   DSH_NAI_TEST_KEY: 'fixture-only',
   // Removing another test profile's NTFS hard links can trigger DSH's
   // plugin watcher and remount the studio in the middle of a user action.
@@ -76,7 +77,53 @@ const model = createServer(async (req, res) => {
   const user = messages.findLastIndex(
     (m) => m.role === 'user' && !JSON.stringify(m.content).includes('<system-reminder>')
   )
-  if (
+  if (comic && names.length && JSON.stringify(messages[user]?.content ?? '').includes('车站拆成两格')) {
+    const used = messages.slice(user).filter((m) => m.role === 'tool')
+    if (!used.length) {
+      if (names.filter((name) => name === 'nai_storyboard').length !== 1) errors.push('没有唯一的分镜工具')
+      // A complete persona owns its system prompt. It switches on nai_read,
+      // while the standard preset receives a dynamic section before step one.
+      const guide = general ? '当前会话选择了 NovelAI 漫画模式' : '当本轮 nai_read 返回 mode=comic 时'
+      if (!JSON.stringify(messages).includes(guide)) errors.push('未切换漫画指引')
+    }
+    if (used.length === 1) {
+      const result = String(used[0].content)
+      if (
+        !result.includes('"mode":"comic"') ||
+        !result.includes('"allowed":false') ||
+        result.includes('private coast')
+      )
+        errors.push('分镜工具读取了错误的模式或稿件')
+    }
+    if (used.length < 2) {
+      const fn = used.length
+        ? {
+            name: 'nai_storyboard',
+            arguments: JSON.stringify({
+              base: 0,
+              title: '终点站',
+              cast: [{ name: '月', appearance: 'short hair' }],
+              panels: [
+                {
+                  prompt: 'snowy station',
+                  actors: [{ name: '月', pose: 'walking' }],
+                  lines: [{ text: '下雪了。', speaker: '月' }]
+                },
+                { prompt: 'distant train' }
+              ]
+            })
+          }
+        : { name: 'nai_read', arguments: '{}' }
+      delta = {
+        role: 'assistant',
+        tool_calls: [{ index: 0, id: 'call_' + crypto.randomUUID(), type: 'function', function: fn }]
+      }
+      reason = 'tool_calls'
+    } else {
+      if (!String(used[1].content).includes('"generated":false')) errors.push('分镜提案未送达')
+      delta.content = '分镜提案已送审。'
+    }
+  } else if (
     general &&
     names.length &&
     JSON.stringify(messages[user]?.content ?? '').includes('保留我正在写的内容')
@@ -93,6 +140,7 @@ const model = createServer(async (req, res) => {
     if (used.length === 0) {
       for (const tool of [
         'nai_read',
+        'nai_storyboard',
         'nai_generate',
         'nai_propose',
         'nai_look',
@@ -576,7 +624,46 @@ try {
     await tail.locator('img').waitFor()
     return tail
   }
-  if (chatOnly) {
+  if (comic) {
+    await openDesk()
+    const desk = page.locator('.nai:visible').last()
+    const press = (name) => desk.getByRole('button', { name, exact: true }).click()
+    await manualDesk(desk)
+    await toggle.click()
+    await page.locator('.ni-dock:visible [aria-checked="true"]').first().waitFor()
+    await desk.getByLabel('画面描述', { exact: true }).fill('private coast')
+    await press('漫画模式')
+    await desk.getByText('新建漫画', { exact: true }).waitFor()
+    await page.locator('.ni-dock:visible').getByText('手动出图', { exact: true }).first().waitFor()
+    assert.equal(await toggle.count(), 0)
+    await send('请把雪夜车站拆成两格')
+    await page.getByText('分镜提案已送审。', { exact: true }).first().waitFor({ timeout: 20000 })
+    assert.deepEqual(errors, [])
+    await desk.getByText('审阅提案', { exact: true }).click()
+    await desk
+      .getByText(/下雪了/)
+      .first()
+      .waitFor()
+    await press('采纳为新页')
+    await desk.getByText('0 / 2 已选', { exact: true }).waitFor()
+    await press('对白')
+    assert.equal(await desk.getByLabel('对白 1', { exact: true }).inputValue(), '下雪了。')
+    await page.screenshot({ path: '.lab/' + label + '-comic.png' })
+    const before = requests
+    await press('镜头')
+    await press('请 AI 返修')
+    await composer.getByText('返修第 1 格', { exact: true }).first().waitFor()
+    assert.equal(requests, before)
+    await press('通用模式')
+    await page.locator('.ni-dock:visible [aria-checked="true"]').first().waitFor()
+    assert.equal(await desk.getByLabel('画面描述', { exact: true }).inputValue(), 'private coast')
+    assert.equal(existsSync(join(home, 'submitted.txt')), false)
+    assert.deepEqual(errors, [])
+    console.log(
+      presetName,
+      '· comic guide, nai_read, storyboard, manual adoption, quote without send and mode restoration OK'
+    )
+  } else if (chatOnly) {
     if (general) {
       await page.getByText(presetName, { exact: true }).first().waitFor()
       await toggle.waitFor()

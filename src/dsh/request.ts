@@ -109,8 +109,7 @@ export async function liveMessage(exec: ToolRunContext) {
   return request
 }
 
-export async function canEditPrompt(exec: ToolRunContext) {
-  const current = await liveMessage(exec)
+export function canEditPrompt(current: Awaited<ReturnType<typeof liveMessage>>) {
   if (!current || current.time > Date.now() || Date.now() - current.time > 600000) return false
   const text = authorText(current.text)
   return !text.startsWith('/') && promptEdit(text)

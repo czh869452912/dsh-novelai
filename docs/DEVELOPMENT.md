@@ -7,7 +7,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `cordis.patch.yml` | 装载宿主服务及专用的「NovelAI 插画」预设，定义工具边界和构图规则 |
-| `src/dsh` | 注册 Typert 服务和五个会话工具。宿主从当前 Agent Session 读取本轮指令，UI 调用限制于本机所有者 |
+| `src/dsh` | 注册 Typert 服务、画稿工具和分镜提案工具。宿主从当前 Agent Session 读取本轮指令，UI 调用限制于本机所有者 |
 | `src/core` | 严格的画稿、角色和提案结构，预设、双通道提示词、模型约束、请求组装、PNG 参数提取 |
 | `src/server` | SQLite 事务、凭据内存存储、确认凭证、图片缩放与归一化、受限响应读取和回执恢复 |
 | `src/client` | DSH 侧栏、会话视图、消息卡片、原生输入引用、画布、参数、提案、图库及独立预览 |
@@ -21,6 +21,15 @@
 3. 手动生成时，`preview` 在服务端冻结种子、参数、底图和版本，不发送图片请求。`confirm` 检查当前会话、凭据、版本和有效期，消费一次性确认。直出走下文的授权流程。两条路径都先落库再提交。整个数据库最多一个进行中的图片请求。
 4. 返回的 JSON、ZIP 或 PNG 先保存原始回执，再解析图片并在事务中写入原图和缩略图。成功后释放原始回执。多张回图按索引排序，优先使用回执的单图种子，缺失时尝试读取 PNG 中的种子。不会根据序号编造种子。
 5. 明确的客户端错误可修正后重新预览。中断、超时、服务端异常和无法解析的成功回执按结果未知处理。崩溃遗留的运行记录在五分钟后再次访问时转入待核对。恢复操作只读取本地回执。
+
+## 独立漫画模式
+
+- `workspace` 先经客户端 `Session` 串行保存，再在 SQLite 切换当前会话的活动模式。无 `comic_projects` 行的旧会话按通用模式处理。两种模式分别维护修订号，共用 `desks.stamp` 通知其他窗口。切换只暂停已有直出授权，先前消息不能追溯出图。
+- `src/core/comic.ts` 包含严格的页面、角色和分镜结构。稳定 ID 标识页面和画格，格号、阅读顺序及几何位置由当前布局计算。`comicSave` 校验会话图片归属和 1 MB 文档上限。`comic_versions` 最多保留 32 个快照，`comicRestore` 校验当前版并写入新版本。
+- `nai_read` 按活动模式返回上下文。`nai_storyboard` 限当前用户轮次，只能挂起一份基于当前漫画版本的新页或返修提案。`comicReview` 在版本匹配时采纳，返修未传的字段保持原状。专用预设通过 `nai_read` 切换流程，标准预设额外收到当前模式的系统指引。
+- `comicPreview` 将单格或整页试稿编译为独立的 V5 Full 配方，不继承通用画稿的底图、蒙版、锁或参考图。预览与单次 `confirm` 复用既有校验和请求限流。数据库中待核对的未知结果会阻止同会话两种模式的新提交，核对或恢复需回到原模式。
+- `comic_jobs` 在提交事务中绑定会话、页面、可选的画格和画面参数摘要。`comic_images` 标记生成和导入的漫画素材。生成结果按原目标归入候选，每个目标列出最新 16 张和已选入的图片。修改画面后旧图标为旧稿，删除目标后图片仍留在漫画画库。通用成图的历史偏移和最近图片查询均排除漫画。
+- `src/client/comic` 使用同一套画格、裁切和文字绘制代码完成编辑预览和浏览器 PNG 导出。没有 NovelAI 连接也可用已有图片进行本地排版。导出重绘像素，不复制原图的创作参数。
 
 ## 对话直出
 
@@ -60,6 +69,8 @@
 ```powershell
 $env:NAI_TEST_PACKAGE = (Resolve-Path .\release\dsh-novelai-0.3.0.tgz).Path
 npm run test:dsh
+npm run test:comic
+node scripts/check-dsh.mjs --standard --comic
 npm run test:chat
 npm run test:general
 npm run test:workflow
@@ -68,7 +79,9 @@ Remove-Item Env:NAI_TEST_PACKAGE
 
 `test:dsh` 使用临时的 `DSH_HOME` 和数据库，启动本地模拟对话接口。`tests/host-fixture.mjs` 仅在这个测试进程中提供模拟 NovelAI 回执，不进入安装包。检查项包括原生预设和侧栏、工具调用、提案消息卡片、历史卡片、局部采纳、预览、模拟生成、重复调用去重、看图授权和输入草稿保护。`test:chat` 从空白会话检查无口令直出、自然续改、下载、刷新、选段和按方案出图。`test:general`、`test:workflow` 还检查会话直出提示的作用域和图片附件交接。设置 `NAI_TEST_MANUAL=1` 后运行 `test:dsh` 可验证没有配置对话模型时的手动路径。
 
-开发调试时，`npm run test:ui` 会生成 `.lab/web-*.png`，`npm run test:dsh` 会生成 `.lab/native-*.png`。使用 `DSH_CLI` 切换其他版本的宿主入口，使用 `NAI_TEST_LABEL` 指定截图文件前缀。
+`test:comic` 验证切换预设指引、分镜提案、手动采纳、返修引用和直出恢复。`test:ui` 还会下载漫画 PNG，核对有字版与无字版的差异，再检查换第二格后其他区域的像素保持一致。
+
+开发调试时，`npm run test:ui` 会生成 `.lab/web-*.png` 和 `.lab/comic-editor.png`，`npm run test:dsh` 会生成 `.lab/native-*.png`。使用 `DSH_CLI` 切换其他版本的宿主入口，使用 `NAI_TEST_LABEL` 指定截图文件前缀。
 
 ## 目前的边界
 

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Session } from '../dist/client/session.js'
 import { emptyRecipe } from '../dist/core/recipe.js'
+import { newPage, newPanel } from '../dist/core/comic.js'
 import { setup, png } from './helpers.mjs'
 
 test('新稿清空旧提案并拦截迟到的工具调用，历史稿和片段仍可读', async (t) => {
@@ -69,6 +70,61 @@ test('慢速自动保存期间继续打字时按版本串行保存，不丢后�
   ])
   assert.equal(s.snapshot().data.rev, 2)
   assert.equal(s.snapshot().dirty, false)
+})
+test('漫画慢保存时继续编辑再切模式，串行写完两版，通用原稿和漫画各自保留', async (t) => {
+  const { call, save } = await setup(t)
+  const gate = Promise.withResolvers()
+  const writes = []
+  const desk = new Session({
+    rpc: async (action) => {
+      if (action.op === 'comicSave') {
+        writes.push([action.rev, action.book.pages[0].title])
+        await gate.promise
+      }
+      return call(action)
+    }
+  })
+  const original = await save({ title: '山' })
+  await desk.refresh()
+  await desk.mutate({ op: 'workspace', mode: 'comic' })
+  desk.change({ title: '不应写入' })
+  desk.changeComic((book) => book.pages.push({ ...newPage([newPanel('stars')]), title: '夜' }))
+  const first = desk.flush()
+  desk.changeComic((book) => {
+    book.pages[0].title = '夜班车'
+  })
+  const switching = desk.mutate({ op: 'workspace', mode: 'general' })
+  assert.equal(desk.snapshot().busy, true)
+  gate.resolve()
+  const [, restored] = await Promise.all([first, switching])
+  assert.deepEqual(writes, [
+    [0, '夜'],
+    [1, '夜班车']
+  ])
+  assert.equal(restored.rev, original.rev)
+  assert.deepEqual(restored.draft, original.draft)
+  assert.equal(restored.comic, undefined)
+  desk.changeComic(() => assert.fail('通用模式不能编辑漫画'))
+  const back = await desk.mutate({ op: 'workspace', mode: 'comic' })
+  assert.equal(back.comic.rev, 2)
+  assert.equal(back.comic.book.pages[0].title, '夜班车')
+  assert.equal(desk.snapshot().dirty, false)
+})
+test('漫画多窗口冲突会保留本地待备份稿并阻止切换，重载能恢复另一窗口的版本', async (t) => {
+  const { call } = await setup(t)
+  await call({ op: 'workspace', mode: 'comic' })
+  const a = new Session({ rpc: call }),
+    b = new Session({ rpc: call })
+  await Promise.all([a.refresh(), b.refresh()])
+  a.changeComic((book) => book.pages.push(newPage([newPanel('snow')])))
+  b.changeComic((book) => book.pages.push(newPage([newPanel('rain')])))
+  await a.flush()
+  await assert.rejects(b.mutate({ op: 'workspace', mode: 'general' }), /另一处/)
+  assert.equal(b.snapshot().dirty, true)
+  assert.equal(b.snapshot().data.comic.book.pages[0].panels[0].prompt, 'rain')
+  await b.refresh(true)
+  assert.equal(b.snapshot().data.comic.book.pages[0].panels[0].prompt, 'snow')
+  assert.equal(b.snapshot().dirty, false)
 })
 test('审阅响应到达前在另一窗格编辑，只同步实际修改的字段', async (t) => {
   const { db, call, save } = await setup(t)
