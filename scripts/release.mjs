@@ -37,6 +37,7 @@ for (const file of [
   'cordis.patch.yml',
   'README.md',
   'NOTICE.md',
+  'docs/screens/comic.webp',
   'docs/screens/dsh.webp',
   'docs/screens/direct.webp'
 ]) {

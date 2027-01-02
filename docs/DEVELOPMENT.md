@@ -67,7 +67,7 @@
 先执行 `npm run setup:dsh` 和 `npm run release`。然后在 PowerShell 里让集成测试直接安装压缩包。
 
 ```powershell
-$env:NAI_TEST_PACKAGE = (Resolve-Path .\release\dsh-novelai-0.3.0.tgz).Path
+$env:NAI_TEST_PACKAGE = (Resolve-Path .\release\dsh-novelai-0.4.0.tgz).Path
 npm run test:dsh
 npm run test:comic
 node scripts/check-dsh.mjs --standard --comic

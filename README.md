@@ -1,8 +1,6 @@
 # NovelAI 画台
 
-DSH Web 插件 · [v0.3.0](https://github.com/czh869452912/dsh-novelai/releases/tag/v0.3.0) · [使用示例](docs/WORKFLOWS.md) · [工作流接入](docs/DSH-INTEGRATION.md)
-
-> 当前源码已支持[漫画模式](#先做一页漫画)。下方 v0.3.0 发布包仅包含通用画台。要使用漫画模式，请按[源码运行和验证](#源码运行和验证)中的步骤构建并启动画台。
+DSH Web 插件 · [v0.4.0](https://github.com/czh869452912/dsh-novelai/releases/tag/v0.4.0) · [漫画模式](#先做一页漫画) · [使用示例](docs/WORKFLOWS.md) · [工作流接入](docs/DSH-INTEGRATION.md)
 
 在 DSH 主对话说「雨夜的灯塔，横幅，远处一艘渔船」，收到成图后接着说「把雨换成雪，保留机位」。需要自己改提示词、核对参数或手动生成时，再打开 **NovelAI 画台**。
 
@@ -22,12 +20,12 @@ DSH Web 插件 · [v0.3.0](https://github.com/czh869452912/dsh-novelai/releases/
 
 ### 安装到已有 DSH
 
-下载 [dsh-novelai-0.3.0.tgz](https://github.com/czh869452912/dsh-novelai/releases/download/v0.3.0/dsh-novelai-0.3.0.tgz) 和 [SHA256SUMS](https://github.com/czh869452912/dsh-novelai/releases/download/v0.3.0/SHA256SUMS)，放在同一目录，无需解压。
+下载 [dsh-novelai-0.4.0.tgz](https://github.com/czh869452912/dsh-novelai/releases/download/v0.4.0/dsh-novelai-0.4.0.tgz) 和 [SHA256SUMS](https://github.com/czh869452912/dsh-novelai/releases/download/v0.4.0/SHA256SUMS)，放在同一目录，无需解压。
 
 在已安装官方 `@deepseek-ai/dsh` 的电脑上，从下载目录打开 PowerShell，校验后安装。首次安装需要联网获取运行依赖。
 
 ```powershell
-$pkg = (Resolve-Path .\dsh-novelai-0.3.0.tgz).Path
+$pkg = (Resolve-Path .\dsh-novelai-0.4.0.tgz).Path
 if ((Get-FileHash $pkg -Algorithm SHA256).Hash -ne ((Get-Content .\SHA256SUMS -Raw) -split '\s+')[0]) { throw 'SHA-256 校验失败' }
 dsh plugin --profile web add $pkg
 dsh web
@@ -42,6 +40,8 @@ dsh web
 **进入漫画后暂停 Opus 直出。** 每次出图都要先预览，再手动确认。切回通用后恢复原稿和本次连接的直出设置。更换凭据或重启宿主后直出仍需重新开启。
 
 ### 先做一页漫画
+
+![漫画画台中的四格示例《最近的星》，左侧预览整页，右侧编辑当前镜头](docs/screens/comic.webp)
 
 不连接 NovelAI 也能点「编辑示例《最近的星》」，选择第二格、改对白，再下载两版 PNG。自己起稿可从空白分格开始，也可以在「按行拆分」中粘贴以下内容，一行一格，用 `｜` 分开画面与台词。
 
@@ -148,6 +148,7 @@ npm run dsh
 ```powershell
 npm run verify
 npm run test:dsh
+npm run test:comic
 npm run test:chat
 npm run test:general
 npm run test:workflow
@@ -156,6 +157,6 @@ npm run release
 
 `verify` 构建并执行单元、存储、协议和 Chrome 界面测试。`test:dsh` 在临时配置中安装插件，使用本地对话模型和模拟图像服务走通 DSH Web 交互。`test:chat` 验证从空白对话描述画面、连续改图、下载、重载、引用选段、先要方案再选定、画稿同步、视觉回看、手改和对话编辑交替使用及输入草稿保护。浏览器测试默认使用已安装的 Chrome，可设置 `CHANNEL=msedge`。`release` 生成安装包和 SHA-256 校验文件。自动化测试不需要真实的 API Token，不消耗 Anlas。
 
-`test:general` 在标准模式验证读稿、画台迭代、附件草稿与发送。`test:workflow` 在仅定义视频分镜人格的自定义预设里验证同一流程，不连接视频服务。详见 [v0.3.0 验证记录](https://github.com/czh869452912/dsh-novelai/blob/v0.3.0/release/VERIFICATION.md)。
+`test:comic` 验证漫画模式的分镜审阅、返修引用和直出恢复。`test:general` 在标准模式验证读稿、画台迭代、附件草稿与发送。`test:workflow` 在仅定义视频分镜人格的自定义预设里验证同一流程，不连接视频服务。详见 [v0.4.0 验证记录](https://github.com/czh869452912/dsh-novelai/blob/v0.4.0/release/VERIFICATION.md)。
 
 项目结构和请求边界见 [开发说明](docs/DEVELOPMENT.md)。参考工程与示例素材见 [来源说明](NOTICE.md)。此项目为本地第三方插件，与两个参考工程均可独立运行。
